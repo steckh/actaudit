@@ -1,0 +1,12 @@
+# JavaScript injection through actions/github-script.
+# rules: AA001
+on: discussion
+jobs:
+  greet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const title = "${{ github.event.discussion.title }}";  // expect: AA001/critical
+            console.log(title);

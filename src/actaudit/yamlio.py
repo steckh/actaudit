@@ -27,6 +27,7 @@ class Document:
     lines: list[str] = field(repr=False)
     root: Path = field(default_factory=Path)  # repository root, used to resolve `uses: ./...`
     repository: str | None = None  # "owner/repo" when known, from the git remote or --repo
+    remote: bool = False  # fetched from a third-party repository by --resolve-remote; analyzed, not reported
 
     def line(self, number: int) -> str:
         if 1 <= number <= len(self.lines):

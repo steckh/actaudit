@@ -1,0 +1,11 @@
+# A local reusable workflow returns attacker-controlled text as a job output.
+# rules: AA001
+on: issue_comment
+jobs:
+  parse:
+    uses: ./.github/workflows/parse.yml
+  act:
+    needs: parse
+    runs-on: ubuntu-latest
+    steps:
+      - run: deploy --env ${{ needs.parse.outputs.target }}  # expect: AA001/critical

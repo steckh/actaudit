@@ -1,0 +1,8 @@
+# No permissions block in a workflow anyone can trigger.
+# rules: AA006
+on: issues
+jobs:
+  triage:  # expect: AA006/medium
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo triage

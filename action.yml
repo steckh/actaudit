@@ -10,7 +10,7 @@ inputs:
     description: Directory or file to scan
     default: "."
   format:
-    description: Report format (sarif, json or text)
+    description: Report format (sarif, json, text or html)
     default: sarif
   output:
     description: File to write the report to

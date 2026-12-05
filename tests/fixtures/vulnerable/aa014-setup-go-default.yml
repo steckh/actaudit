@@ -1,0 +1,14 @@
+# setup-go caches by default; this job signs and publishes with OIDC.
+# rules: AA014
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+  id-token: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-go@v6  # expect: AA014/medium
+      - run: goreleaser release --clean

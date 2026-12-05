@@ -1,0 +1,9 @@
+# Property access with ['...'] is the same as dotted access.
+# rules: AA001
+on: issue_comment
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ github.event['comment']['body'] }}"  # expect: AA001/critical
+      - run: echo "${{ github['event'].issue.title }}"  # expect: AA001/critical

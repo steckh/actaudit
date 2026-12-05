@@ -1,0 +1,25 @@
+# rules: AA005
+on: push
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: node:22  # expect: AA005/low
+    services:
+      cache:
+        image: bitnami/redis:7.4  # expect: AA005/medium
+      db:
+        image: postgres@sha256:4ec37d2a07a0067f176fdcc9d4bb633a5724d2cc4e14f5958ffc5e13a2d2b26e
+    steps:
+      - uses: actions/checkout@v7  # expect: AA005/info
+      - uses: some-org/setup-thing@v2  # expect: AA005/medium
+      - uses: some-org/lint@main  # expect: AA005/high
+      - uses: some-org/request@v2.x  # expect: AA005/high
+      - uses: some-org/origin@v1_5  # expect: AA005/medium
+      - uses: some-org/format  # expect: AA005/high
+      - uses: some-org/cache@1a2b3c4  # expect: AA005/medium
+      - uses: tj-actions/changed-files@v45  # expect: AA005/high
+      - uses: docker://alpine:3.20  # expect: AA005/medium
+  call:
+    uses: other-org/workflows/.github/workflows/release.yml@v1  # expect: AA005/medium

@@ -6,7 +6,7 @@ import enum
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
-from .models import Severity
+from .models import Confidence, Severity
 
 
 class Trust(enum.Enum):
@@ -23,11 +23,32 @@ class Taint:
     events: frozenset[str] | None = None  # events that populate the source; None = not event-specific
     via: tuple[str, ...] = ()  # how it travelled, e.g. ("env.TITLE", "steps.meta.outputs.title")
     bound: bool = False  # events were already narrowed to a real caller's triggers
+    entries: tuple[str, ...] = ()  # call sites crossed into callees, innermost last (matched on return)
+    inferred: bool = False  # part of the flow was inferred from shell script text, not workflow structure
 
-    def through(self, hop: str) -> Taint:
-        if hop in self.via or len(self.via) >= 8:
-            return self
-        return replace(self, via=(*self.via, hop))
+    def through(self, hop: str, inferred: bool = False) -> Taint:
+        taint = replace(self, inferred=True) if inferred and not self.inferred else self
+        if hop in taint.via or len(taint.via) >= 8:
+            return taint
+        return replace(taint, via=(*taint.via, hop))
+
+    def enter(self, origin: str) -> Taint:
+        """Cross into a callee at the call site `origin` (e.g. "ci.yml:12")."""
+        return replace(self, entries=(*self.entries, origin))
+
+    def leave(self, origin: str) -> Taint | None:
+        """Return from a callee to the call site `origin`; None if the taint entered through another call site.
+
+        This keeps the analysis context-sensitive: when two workflows call the same reusable workflow, the
+        attacker-controlled input one of them passes in only comes back out to that caller.
+        """
+        if self.trust is Trust.CALLER:
+            return None  # stands for "whatever the caller passes"; the caller's real data is tracked separately
+        if not self.entries:
+            return self  # originated inside the callee
+        if self.entries[-1] != origin:
+            return None
+        return replace(self, entries=self.entries[:-1])
 
     @property
     def flow(self) -> str:
@@ -44,8 +65,8 @@ def union(sets: Iterable[frozenset[Taint]]) -> frozenset[Taint]:
     return frozenset(out)
 
 
-def through(taints: frozenset[Taint], hop: str) -> frozenset[Taint]:
-    return frozenset(t.through(hop) for t in taints)
+def through(taints: frozenset[Taint], hop: str, inferred: bool = False) -> frozenset[Taint]:
+    return frozenset(t.through(hop, inferred) for t in taints)
 
 
 # --- the catalogue of attacker-controlled contexts -----------------------------
@@ -215,12 +236,26 @@ def rank(taints: Iterable[Taint], triggers: frozenset[str] | None) -> list[Expos
     return sorted(seen.values(), key=lambda e: (-int(e.severity), e.taint.flow))
 
 
+def flow_confidence(exposure: Exposure, triggers: frozenset[str] | None) -> tuple[Confidence, str]:
+    """How certain the flow behind `exposure` is, with the reason."""
+    taint = exposure.taint
+    if taint.inferred:
+        return Confidence.MEDIUM, "part of the path was inferred from shell script text"
+    if taint.trust is Trust.CALLER:
+        return Confidence.MEDIUM, "it depends on what the workflows calling this file pass in"
+    if triggers is None and not taint.bound:
+        return Confidence.MEDIUM, "it depends on which workflows call this file"
+    return Confidence.HIGH, "every step of the path follows from the workflow's structure"
+
+
+def flow_path(taint: Taint) -> list[str]:
+    """The attack path as a list: the source (with what it is), then every hop."""
+    return [f"{taint.source} ({taint.description})", *taint.via]
+
+
 def describe(exposures: list[Exposure], limit: int = 3) -> list[str]:
-    """Detail lines for a finding: the main source, how it flowed, and any other sources."""
-    top = exposures[0].taint
-    lines = [f"source: {top.source} ({top.description})"]
-    if top.via:
-        lines.append(f"flow: {top.flow}")
+    """Detail lines for a finding: other sources that reach the same sink (the main path is `Finding.flow`)."""
+    lines: list[str] = []
     others = []
     for exposure in exposures[1:]:
         label = f"{exposure.taint.flow} [{exposure.severity.label}]"

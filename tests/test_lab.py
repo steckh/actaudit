@@ -21,7 +21,7 @@ def _scan(name: str, minimum: Severity = Severity.INFO):
 def test_every_rule_fires_on_the_vulnerable_lab():
     result = _scan("vulnerable-repo")
     fired = {f.rule_id for f in result.findings}
-    assert fired == {rule.info.id for rule in RULES}
+    assert fired == {rule.info.id for rule in RULES if not rule.info.requires}  # the rest need the network
 
 
 def test_vulnerable_lab_expected_findings():
@@ -39,6 +39,8 @@ def test_vulnerable_lab_expected_findings():
         ("issue-triage.yml", "AA006", "medium"): 1,
         ("pr-preview.yml", "AA001", "critical"): 1,
         ("pr-preview.yml", "AA002", "critical"): 1,
+        ("publish.yml", "AA014", "high"): 1,  # raised from medium: pr-preview.yml is the entry point
+        ("publish.yml", "AA015", "low"): 1,
         ("release.yml", "AA001", "high"): 2,
         ("release.yml", "AA005", "high"): 2,
         ("release.yml", "AA006", "high"): 1,
@@ -53,4 +55,4 @@ def test_vulnerable_lab_expected_findings():
 def test_fixed_lab_is_clean():
     result = _scan("fixed-repo", Severity.LOW)
     assert result.findings == []
-    assert len(result.files) == 8
+    assert len(result.files) == 9

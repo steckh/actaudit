@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
+import re
 import textwrap
 from collections import Counter
+from dataclasses import replace
 from itertools import groupby
 from pathlib import PurePosixPath, PureWindowsPath
 from urllib.parse import quote
 
 from . import PROJECT_URL, __version__
-from .models import Finding, Severity
+from .models import Confidence, Finding, Severity
 from .rules import RULES, Rule
 from .scanner import ScanResult
+from .score import Score, format_points
 
 _STYLES = {
     Severity.CRITICAL: "1;97;41",
@@ -38,18 +40,33 @@ SECURITY_SEVERITY = {
 }
 
 
+_SARIF_BASELINE = {"new": "new", "unchanged": "unchanged", "severity-changed": "updated"}
+
+
 def summary_line(result: ScanResult) -> str:
     if not result.files:
         return "No workflow or composite action files found."
     files = f"{len(result.files)} file{'s' if len(result.files) != 1 else ''}"
     suppressed = f" ({result.suppressed} suppressed inline)" if result.suppressed else ""
+    baseline = ""
+    if result.baseline is not None:
+        diff = result.baseline
+        notes = [f"{len(diff.new)} new"]
+        if diff.changed:
+            notes.append(f"{len(diff.changed)} changed severity")
+        if result.hidden_baselined:
+            notes.append(f"{result.hidden_baselined} unchanged and hidden")
+        notes.append(f"{len(diff.resolved)} resolved")
+        baseline = " Compared with the baseline: " + ", ".join(notes) + "."
     if not result.findings:
-        return f"No issues found in {files}{suppressed}."
+        found = "No new issues" if result.baseline is not None else "No issues found"
+        return f"{found} in {files}{suppressed}.{baseline}"
     counts = Counter(f.severity for f in result.findings)
     parts = ", ".join(f"{counts[s]} {s.label}" for s in sorted(counts, reverse=True))
     affected = len({f.location.path for f in result.findings})
     total = len(result.findings)
-    return f"Found {total} issue{'s' if total != 1 else ''} ({parts}) in {affected} of {files}{suppressed}."
+    return (f"Found {total} issue{'s' if total != 1 else ''} ({parts}) in {affected} of {files}{suppressed}."
+            f"{baseline}")
 
 
 def _snippet(finding: Finding, width: int) -> tuple[str, int]:
@@ -68,19 +85,63 @@ def _snippet(finding: Finding, width: int) -> tuple[str, int]:
     return clipped, caret - start
 
 
-def render_text(result: ScanResult, *, color: bool = False, width: int = 100) -> str:
+def threat_path_lines(finding: Finding, width: int = 100) -> list[str]:
+    """The attack path, one hop per line: source, intermediate values, and the sink it ends in."""
+    if len(finding.flow) < 2:
+        return []
+    lines = []
+    last = len(finding.flow) - 1
+    for i, hop in enumerate(finding.flow):
+        if i == 0:
+            prefix = "path: "
+        elif i == last:
+            prefix = "   => "
+        else:
+            prefix = "   -> "
+        lines += textwrap.wrap(prefix + hop, width, subsequent_indent=" " * 9) or [prefix + hop]
+    return lines
+
+
+# Control characters (terminal escape sequences) and bidirectional overrides ("Trojan Source") from scanned files
+# are shown escaped, so a hostile workflow can't rewrite the terminal or disguise what a line says.
+_UNPRINTABLE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f؜‎‏‪-‮⁦-⁩]")
+
+
+def printable(text: str) -> str:
+    return _UNPRINTABLE.sub(lambda m: f"\\u{ord(m.group()):04x}" if ord(m.group()) > 0xFF
+                            else f"\\x{ord(m.group()):02x}", text)
+
+
+def _printable_finding(finding: Finding) -> Finding:
+    return replace(
+        finding,
+        location=replace(finding.location, path=printable(finding.location.path)),
+        message=printable(finding.message),
+        snippet=printable(finding.snippet),
+        details=[printable(d) for d in finding.details],
+        flow=[printable(f) for f in finding.flow],
+        impact=[printable(i) for i in finding.impact],
+        confidence_reason=printable(finding.confidence_reason),
+    )
+
+
+def render_text(result: ScanResult, *, color: bool = False, width: int = 100, score: Score | None = None
+                ) -> str:
     def paint(text: str, style: str) -> str:
         return f"\x1b[{style}m{text}\x1b[0m" if color else text
 
     indent = " " * 11
     body = max(40, width - len(indent))
     out: list[str] = []
-    for path, group in groupby(result.findings, key=lambda f: f.location.path):
+    findings = [_printable_finding(f) for f in result.findings]
+    for path, group in groupby(findings, key=lambda f: f.location.path):
         out.append(paint(path, "1;4"))
         for finding in group:
             position = f"{finding.location.line}:{finding.location.column}"
             severity = paint(f"{finding.severity.label.upper():<8}", _STYLES[finding.severity])
-            out.append(f"  {position:<8} {severity} {paint(finding.rule_id, '1')} {finding.rule_name}")
+            status = paint(" NEW", "1;35") if finding.status == "new" else ""
+            tags = paint(f"  [{finding.category.label}, {finding.confidence.label} confidence]", "2")
+            out.append(f"  {position:<8} {severity} {paint(finding.rule_id, '1')} {finding.rule_name}{status}{tags}")
             out += [indent + line for line in textwrap.wrap(finding.message, body)]
             if finding.snippet.strip():
                 number = f"{finding.location.line} | "
@@ -90,19 +151,36 @@ def render_text(result: ScanResult, *, color: bool = False, width: int = 100) ->
             for detail in finding.details:
                 wrapped = textwrap.wrap(detail, body, subsequent_indent="  ") or [detail]
                 out += [indent + paint(line, "2") for line in wrapped]
+            out += [indent + paint(line, "2") for line in threat_path_lines(finding, body)]
+            for item in finding.impact:
+                wrapped = textwrap.wrap(f"impact: {item}", body, subsequent_indent="        ")
+                out += [indent + paint(line, "2") for line in wrapped]
+            if finding.confidence is not Confidence.HIGH and finding.confidence_reason:
+                wrapped = textwrap.wrap(f"confidence {finding.confidence.label}: {finding.confidence_reason}", body,
+                                        subsequent_indent="  ")
+                out += [indent + paint(line, "2") for line in wrapped]
             if finding.hint:
                 wrapped = textwrap.wrap(f"fix: {finding.hint}", body, subsequent_indent="     ")
                 out += [indent + paint(line, "32") for line in wrapped]
             out.append("")
-    for error in result.errors:
-        out.append(paint(f"warning: {error}", "33"))
-    if result.errors:
+    for error in [*result.errors, *result.notes]:
+        out.append(paint(f"warning: {printable(error)}", "33"))
+    if result.errors or result.notes:
         out.append("")
     out.append(summary_line(result))
+    if score is not None:
+        out.append(score_line(score))
     return "\n".join(out) + "\n"
 
 
-def render_json(result: ScanResult) -> str:
+def score_line(score: Score) -> str:
+    worst = ", ".join(f"{line.rule_id} -{format_points(line.points)}" for line in score.lines[:3])
+    capped = " (capped at D by a critical finding)" if score.capped_by_critical else ""
+    largest = f" Largest deductions: {worst}." if worst else ""
+    return f"Score: {score.value}/100, grade {score.grade}{capped}.{largest}"
+
+
+def render_json(result: ScanResult, *, score: Score | None = None) -> str:
     counts = Counter(f.severity.label for f in result.findings)
     document = {
         "tool": {"name": "actaudit", "version": __version__},
@@ -114,6 +192,7 @@ def render_json(result: ScanResult) -> str:
         },
         "files": result.files,
         "errors": result.errors,
+        "notes": result.notes,
         "findings": [
             {
                 "rule_id": f.rule_id,
@@ -123,13 +202,24 @@ def render_json(result: ScanResult) -> str:
                 "line": f.location.line,
                 "column": f.location.column,
                 "message": f.message,
+                "category": f.category.label,
+                "confidence": f.confidence.label,
+                "confidence_reason": f.confidence_reason,
+                "flow": f.flow,
+                "impact": f.impact,
                 "details": f.details,
                 "hint": f.hint,
                 "snippet": f.snippet,
+                "fingerprint": f.fingerprint,
+                **({"status": f.status} if f.status else {}),
             }
             for f in result.findings
         ],
     }
+    if result.baseline is not None:
+        document["baseline"] = result.baseline.to_json()
+    if score is not None:
+        document["score"] = score.to_json()
     return json.dumps(document, indent=2) + "\n"
 
 
@@ -143,11 +233,6 @@ def _artifact_uri(path: str) -> dict:
         uri = drive.as_uri() if drive.drive else PurePosixPath(path).as_uri()
         return {"uri": uri}
     return {"uri": quote(path), "uriBaseId": "%SRCROOT%"}
-
-
-def _fingerprint(finding: Finding) -> str:
-    material = "\0".join((finding.rule_id, finding.location.path, finding.snippet.strip(), finding.message))
-    return hashlib.sha256(material.encode("utf-8")).hexdigest()[:32]
 
 
 def render_sarif(result: ScanResult) -> str:
@@ -175,8 +260,10 @@ def render_sarif(result: ScanResult) -> str:
     ]
     results = []
     for finding in result.findings:
-        details = "".join(f"\n{d}" for d in finding.details)
-        region = {"startLine": finding.location.line, "startColumn": finding.location.column}
+        path = "\n".join(threat_path_lines(finding, 10_000))
+        impact = "".join(f"\nimpact: {item}" for item in finding.impact)
+        details = "".join(f"\n{d}" for d in finding.details) + (f"\n{path}" if path else "") + impact
+        region ={"startLine": finding.location.line, "startColumn": finding.location.column}
         if finding.snippet:
             region["snippet"] = {"text": finding.snippet}
         results.append({
@@ -190,8 +277,13 @@ def render_sarif(result: ScanResult) -> str:
                     "region": region,
                 },
             }],
-            "partialFingerprints": {"actaudit/v1": _fingerprint(finding)},
-            "properties": {"severity": finding.severity.label},
+            "partialFingerprints": {"actaudit/v2": finding.fingerprint},
+            "properties": {
+                "severity": finding.severity.label,
+                "category": finding.category.label,
+                "confidence": finding.confidence.label,
+            },
+            **({"baselineState": _SARIF_BASELINE[finding.status]} if finding.status else {}),
         })
     document = {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",

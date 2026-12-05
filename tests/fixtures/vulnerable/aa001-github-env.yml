@@ -1,0 +1,11 @@
+# Value written to $GITHUB_ENV in one step and expanded in a later one.
+# rules: AA001
+on: pull_request_target
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          REF: ${{ github.event.pull_request.head.ref }}
+        run: echo "BRANCH=$REF" >> "$GITHUB_ENV"
+      - run: echo "Labelling ${{ env.BRANCH }}"  # expect: AA001/critical

@@ -1,0 +1,8 @@
+# rules: AA011
+on: pull_request_target
+jobs:
+  automerge:
+    if: github.actor == 'dependabot[bot]'  # expect: AA011/high
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh pr merge --auto "$PR"

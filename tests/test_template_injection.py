@@ -47,7 +47,7 @@ def test_env_variable_is_safe_but_env_context_is_not(repo):
     """)
     [finding] = repo.findings("AA001")
     assert finding.location.line == 9
-    assert "github.event.comment.body -> env.BODY" in "\n".join(finding.details)
+    assert " -> ".join(finding.flow).startswith("github.event.comment.body (comment body) -> env.BODY")
 
 
 def test_boolean_expressions_are_safe(repo):
@@ -111,7 +111,7 @@ def test_github_env_write_taints_later_steps(repo):
               - run: echo "${{ env.ISSUE_TITLE }}"
     """)
     [finding] = repo.findings("AA001")
-    assert "$GITHUB_ENV ISSUE_TITLE" in "\n".join(finding.details)
+    assert "$GITHUB_ENV ISSUE_TITLE" in finding.flow
 
 
 def test_job_outputs_flow_through_needs_and_matrix(repo):
@@ -139,7 +139,7 @@ def test_job_outputs_flow_through_needs_and_matrix(repo):
     lines = sorted(f.location.line for f in found)
     assert lines == [9, 17, 18]
     matrix = next(f for f in found if f.location.line == 17)
-    assert "needs.parse.outputs.targets -> matrix.target" in "\n".join(matrix.details)
+    assert "needs.parse.outputs.targets -> matrix.target" in " -> ".join(matrix.flow)
 
 
 def test_github_script_sink(repo):
@@ -216,7 +216,7 @@ def test_reusable_workflow_inputs_are_traced_from_callers(repo):
     """, name="callee.yml")
     found = {f.location.line: f for f in repo.findings("AA001")}
     assert found[10].severity is Severity.CRITICAL
-    assert "from .github/workflows/caller.yml:4" in "\n".join(found[10].details)
+    assert "from .github/workflows/caller.yml:4" in " -> ".join(found[10].flow)
     assert found[11].severity is Severity.LOW  # only the generic "depends on the caller" warning
 
 
@@ -263,7 +263,7 @@ def test_composite_action_inputs_from_local_caller(repo):
     [finding] = repo.findings("AA001")
     assert finding.location.path == ".github/actions/greet/action.yml"
     assert finding.severity is Severity.CRITICAL
-    assert "github.event.issue.title" in finding.details[0]
+    assert finding.flow[0].startswith("github.event.issue.title")
 
 
 def test_bare_if_condition_is_not_a_sink(repo):

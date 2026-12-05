@@ -1,0 +1,16 @@
+name: Feature request
+description: Suggest a new rule or capability
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What attack or workflow is not covered today? Links to research or incidents help.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: What should actaudit report, at which severity, and how would it avoid false positives?

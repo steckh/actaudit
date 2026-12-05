@@ -1,0 +1,12 @@
+# rules: AA015
+on: push
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -fsSL https://get.example.dev/install.sh | bash  # expect: AA015/low
+          wget -qO- http://downloads.example.dev/setup.sh | sudo sh  # expect: AA015/high
+          bash <(curl -s https://example.dev/bootstrap)  # expect: AA015/low
+      - shell: pwsh
+        run: iwr https://example.dev/install.ps1 -UseBasicParsing | iex  # expect: AA015/low

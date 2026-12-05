@@ -1,0 +1,8 @@
+# pull_request runs from forks get no secrets: still injectable, but medium.
+# rules: AA001
+on: pull_request
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Linting ${{ github.event.pull_request.title }}"  # expect: AA001/medium

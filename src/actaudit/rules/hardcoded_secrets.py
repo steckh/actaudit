@@ -4,7 +4,7 @@ import re
 from collections.abc import Iterator
 
 from ..analysis import Analysis
-from ..models import Finding, Severity
+from ..models import Confidence, Finding, Severity
 from ..yamlio import locate_in, walk_strings
 from .base import Options, Rule, RuleInfo
 
@@ -94,4 +94,7 @@ class HardcodedSecret(Rule):
                     doc, locate_in(doc, parent, key, literal.splitlines()[0]),
                     Severity.HIGH if container_password else Severity.MEDIUM,
                     f"`{key}` is set to a literal value (`{redact(literal)}`) instead of a secret reference.",
+                    confidence=Confidence.HIGH if container_password else Confidence.MEDIUM,
+                    confidence_reason="" if container_password else
+                    "matched by the setting's name and the value's shape, not a known token format",
                 )

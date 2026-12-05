@@ -15,6 +15,10 @@
 | [AA009](#aa009-credential-persistence) | `credential-persistence` | high | actions/checkout leaves the GITHUB_TOKEN in `.git/config`, and a later upload-artifact step publishes the directory that contains it ("ArtiPACKED"). |
 | [AA010](#aa010-hardcoded-secret) | `hardcoded-secret` | high | A token, key or password appears in the workflow file instead of in encrypted secrets. |
 | [AA011](#aa011-spoofable-bot-check) | `spoofable-bot-check` | high | A privileged workflow trusts `github.actor == 'dependabot[bot]'` (or similar), which an attacker can satisfy on their own pull request. |
+| [AA012](#aa012-mutable-dependency-chain) | `mutable-dependency-chain` | medium | An action or reusable workflow pinned to a commit SHA itself uses an action by tag or branch, so the pin doesn't freeze the code that runs (needs `--resolve-remote`). |
+| [AA013](#aa013-pin-comment-mismatch) | `pin-comment-mismatch` | medium | A `uses: owner/action@<sha> # vX.Y.Z` comment names a tag that doesn't point at that commit (needs `--verify-pins`). |
+| [AA014](#aa014-cache-poisoning) | `cache-poisoning` | medium | A job that publishes releases restores a GitHub Actions cache, which code running in other workflows on the default branch can overwrite. |
+| [AA015](#aa015-remote-script-execution) | `remote-script-execution` | low | A `run:` step pipes a downloaded script straight into a shell or interpreter (`curl ... | sh`), so whoever controls that URL runs code with the job's secrets. |
 
 ## AA001 template-injection
 
@@ -104,7 +108,7 @@ Pass untrusted values only to the steps that need them, with `env:`, and quote t
 
 Tags and branches are mutable. Whoever controls a third-party action, or steals a maintainer's token, can point `v4` at new code, and every workflow using `@v4` runs it on the next build, with access to that workflow's secrets. This is exactly how the tj-actions/changed-files compromise (CVE-2025-30066) leaked secrets from thousands of repositories. A full commit SHA can't be moved.
 
-Severity depends on who owns the action: third-party branches (`@main`) are high, third-party tags are medium, GitHub's own `actions/*` and `github/*` are informational (use `--trust-owner` to add your organization).
+Severity depends on who owns the action: third-party branches (`@main`) are high, third-party tags are medium, GitHub's own `actions/*` and `github/*` are informational (use `--trust-owner` to add your organization). A name alone doesn't always say whether it is a tag or a branch (`v2.x` is usually a branch); with `--verify-pins`, actaudit asks the GitHub API.
 
 ### How to fix
 
@@ -242,3 +246,81 @@ steps:
 ### References
 
 - <https://www.synacktiv.com/publications/github-actions-exploitation-dependabot>
+
+## AA012 mutable-dependency-chain
+
+**Pinned action depends on a mutable reference.** An action or reusable workflow pinned to a commit SHA itself uses an action by tag or branch, so the pin doesn't freeze the code that runs (needs `--resolve-remote`).
+
+Pinning `uses: owner/action@<sha>` only freezes that action's own files. A composite action or reusable workflow can call other actions, and if it calls them by tag (`other/tool@v2`) or branch, whoever controls those can still change what runs in your workflow. Investigators traced the March 2025 tj-actions/changed-files compromise to this pattern: a tj-actions workflow ran another action that used `reviewdog/action-setup@v1`, and that tag had been repointed to malicious code.
+
+This rule needs `--resolve-remote`: actaudit downloads the action's `action.yml` (and, recursively, what it uses) to see its dependencies.
+
+### How to fix
+
+* Prefer actions whose own `uses:` are pinned to full commit SHAs.
+* Report the mutable reference to the action's maintainer.
+* If the action is small, vendor it into your repository as a local action and pin its dependencies yourself.
+
+### References
+
+- <https://www.cve.org/CVERecord?id=CVE-2025-30154>
+- <https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#using-third-party-actions>
+
+## AA013 pin-comment-mismatch
+
+**Version comment doesn't match the pinned commit.** A `uses: owner/action@<sha> # vX.Y.Z` comment names a tag that doesn't point at that commit (needs `--verify-pins`).
+
+Reviewers read the comment, not the SHA. When `# v4.2.0` doesn't match the commit, either the comment went stale when someone bumped the SHA by hand, or the SHA isn't the release everyone thinks it is. GitHub serves commits from forks through the parent repository's URL, so a pull request can pin an "impostor" commit that was never part of the action's repository while keeping a reassuring comment.
+
+With `--verify-pins`, actaudit looks the tag up through the GitHub API (following annotated tags) and compares it with the pin. When they differ, it checks why: a pin that is another release of the action, or an older commit in the tag's history, is a stale comment (low); a commit that is neither, or doesn't exist, stays medium.
+
+### How to fix
+
+Look up the commit the tag points at (`git ls-remote https://github.com/OWNER/REPO refs/tags/TAG`) and pin that, or correct the comment. Tools like Dependabot and Renovate keep SHA and comment in sync.
+
+### References
+
+- <https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#using-third-party-actions>
+
+## AA014 cache-poisoning
+
+**Release job restores a shared cache.** A job that publishes releases restores a GitHub Actions cache, which code running in other workflows on the default branch can overwrite.
+
+GitHub Actions caches are scoped by branch: everything that runs on the default branch reads and writes the same cache entries, and other branches fall back to them. Security research has shown that code running in a job can save cache entries even when the workflow never uses a cache action itself. So if *any* workflow on the default branch can be made to run attacker code (a `pull_request_target` or `issue_comment` workflow that builds a pull request, or a template injection), the attacker can plant a poisoned dependency cache that a later release job restores and ships.
+
+actaudit reports cache restores in jobs that publish (package registries, container pushes, GitHub releases, provenance attestations) or run on `release` / tag pushes. When the same scan finds a way for an outsider to run code in a default-branch workflow, the finding is raised to high and points at it.
+
+### How to fix
+
+* Remove caching from release and publishing jobs (`cache:` inputs, `actions/cache`, `setup-go` without `cache: false`); release builds should be reproducible from a clean state.
+* Fix every way an outsider can run code on the default branch (AA001, AA002).
+* If you must cache, use a key that only the release workflow writes and verify what you restore.
+
+### References
+
+- <https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching>
+- <https://adnanthekhan.com/2024/05/06/the-monsters-in-your-build-cache-github-actions-cache-poisoning/>
+
+## AA015 remote-script-execution
+
+**Downloaded script executed without verification.** A `run:` step pipes a downloaded script straight into a shell or interpreter (`curl ... | sh`), so whoever controls that URL runs code with the job's secrets.
+
+`curl -sSL https://example.com/install.sh | bash` runs whatever the server returns at that moment. Nothing ties it to a reviewed version: if the site, its CDN or the account behind it is compromised, the next workflow run executes the attacker's script with this job's token and secrets. Over plain `http://` anyone on the network path can swap it.
+
+This is a supply-chain weakness rather than a bug an outsider can trigger, so it is rated low, and high when the script comes over unencrypted HTTP.
+
+### How to fix
+
+Pin what you download and check it before running it:
+
+```bash
+curl -fsSLo install.sh https://example.com/install-1.4.2.sh
+echo "<sha256>  install.sh" | sha256sum --check
+bash install.sh
+```
+
+Or use a maintained setup action pinned to a commit SHA.
+
+### References
+
+- <https://docs.github.com/en/actions/reference/security/secure-use>

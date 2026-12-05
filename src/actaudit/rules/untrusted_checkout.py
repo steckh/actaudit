@@ -15,7 +15,8 @@ from ..expressions import (
     referenced_paths,
     try_parse,
 )
-from ..models import Finding, Severity
+from ..impact import job_impact
+from ..models import Confidence, Finding, Severity
 from ..workflow import Job, Step, as_text
 from ..yamlio import locate, locate_in
 from .base import Options, Rule, RuleInfo, runs_workspace_code
@@ -229,6 +230,18 @@ class UntrustedCheckout(Rule):
                 events = ", ".join(f"`{t}`" for t in sorted((triggers or frozenset()) & PRIVILEGED_TRIGGERS))
                 context = f"This {events} workflow" if events else "This workflow"
                 action = " and then runs it" if runners or same_step else ""
+                if same_step:
+                    sink = f"`{same_step}` in the same step"
+                elif runners:
+                    sink = f"{runners[0].describe()} (line {runners[0].position()[0]})"
+                else:
+                    sink = "whatever later reads or executes the checked-out files"
+                if not (runners or same_step):
+                    confidence, why = Confidence.MEDIUM, "no step was seen executing the checked-out code"
+                elif triggers is None:
+                    confidence, why = Confidence.MEDIUM, "it depends on which workflows call this file"
+                else:
+                    confidence, why = Confidence.HIGH, "the checkout and the step that runs it are both explicit"
                 yield self.finding(
                     doc,
                     where,
@@ -236,6 +249,9 @@ class UntrustedCheckout(Rule):
                     f"{context} checks out the pull request's own code{action}. Anyone who can open a pull "
                     "request can execute code with this workflow's secrets and write access (a \"pwn request\").",
                     details,
+                    confidence=confidence, confidence_reason=why, data_flow=True,
+                    flow=[f"pull request code ({evidence.split('  (')[0]})", f"checked out at line {where[0]}", sink],
+                    impact=job_impact(job) if not job.composite else [],
                 )
 
     def _checkout(self, step: Step, scope: Scope) -> tuple[tuple[int, int], str, str | None] | None:

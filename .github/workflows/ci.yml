@@ -36,24 +36,23 @@ jobs:
         if: runner.os == 'Linux'
         run: actaudit rules --markdown | diff - docs/rules.md
 
-  self-audit:
-    name: Audit this repository's own workflows
+  coverage:
+    name: Coverage and detection benchmark
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      security-events: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Scan with the action from this commit
-        uses: ./
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          path: .
-          args: --exclude lab/* --exclude tests/* --min-severity info
-          fail-on: low
-      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
-        if: always() && github.event_name == 'push'
-        with:
-          sarif_file: actaudit.sarif
-          category: actaudit
+          python-version: "3.13"
+      - run: python -m pip install -e ".[dev]"
+      - name: Tests with coverage
+        run: pytest --cov=actaudit --cov-report=term-missing --cov-fail-under=87
+      - name: Benchmark against the fixture corpus
+        run: |
+          {
+            echo "## Detection benchmark"
+            echo
+            python -m actaudit.benchmark tests/fixtures
+          } >> "$GITHUB_STEP_SUMMARY"

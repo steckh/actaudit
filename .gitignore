@@ -7,3 +7,6 @@ build/
 .pytest_cache/
 .ruff_cache/
 *.sarif
+.coverage
+coverage.xml
+htmlcov/

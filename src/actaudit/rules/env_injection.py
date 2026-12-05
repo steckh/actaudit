@@ -4,9 +4,10 @@ import re
 from collections.abc import Iterator
 
 from ..analysis import Analysis, Scope, shell_variables
-from ..models import Finding, Severity
-from ..taint import EMPTY, describe, rank, union
-from ..workflow import as_map, as_text
+from ..impact import job_impact
+from ..models import Confidence, Finding, Severity
+from ..taint import EMPTY, rank, union
+from ..workflow import Job, as_map, as_text
 from ..yamlio import Document, locate, value_position
 from .base import Options, Rule, RuleInfo
 
@@ -52,16 +53,18 @@ class EnvInjection(Rule):
     def check(self, analysis: Analysis, options: Options) -> Iterator[Finding]:
         doc = analysis.doc
         if doc.kind == "workflow":
-            yield from self._env_block(doc, doc.data.get("env"), analysis.base, analysis)
+            yield from self._env_block(doc, doc.data.get("env"), analysis.base, analysis, None)
         for job in analysis.jobs:
             if not job.composite:
-                yield from self._env_block(doc, job.node.get("env"), analysis.job_scope(job), analysis)
+                yield from self._env_block(doc, job.node.get("env"), analysis.job_scope(job), analysis, job)
             for step in job.steps:
                 scope = analysis.scope(step)
-                yield from self._env_block(doc, step.node.get("env"), scope, analysis)
+                yield from self._env_block(doc, step.node.get("env"), scope, analysis,
+                                               None if job.composite else job)
                 yield from self._file_writes(step, scope, analysis)
 
-    def _env_block(self, doc: Document, env: object, scope: Scope, analysis: Analysis) -> Iterator[Finding]:
+    def _env_block(self, doc: Document, env: object, scope: Scope, analysis: Analysis,
+                   job: Job | None) -> Iterator[Finding]:
         for key, value in as_map(env).items():
             name = str(key)
             text = as_text(value) or ""
@@ -78,11 +81,12 @@ class EnvInjection(Rule):
             if not taints:
                 continue
             exposures = rank(taints, analysis.triggers)
-            yield self.finding(
-                doc, value_position(env, key), exposures[0].severity,
+            position = value_position(env, key)
+            yield self.taint_finding(
+                analysis, position, exposures,
                 f"`{name}` is set from untrusted input; it controls what code the next process loads. "
                 f"{exposures[0].reason}.",
-                describe(exposures),
+                sink=f"environment variable `{name}` (line {position[0]})", job=job,
             )
 
     def _file_writes(self, step, scope: Scope, analysis: Analysis) -> Iterator[Finding]:
@@ -105,12 +109,12 @@ class EnvInjection(Rule):
             where = locate(doc, start, stripped, 0, run.count("\n") + 3) or step.position("run")
             if taints:
                 exposures = rank(taints, analysis.triggers)
-                yield self.finding(
-                    doc, where, exposures[0].severity,
+                yield self.taint_finding(
+                    analysis, where, exposures,
                     f"Untrusted data is written to {file_var}; a value with a newline in it can define any "
                     "environment variable (e.g. BASH_ENV or NODE_OPTIONS) for every later step. "
                     f"{exposures[0].reason}.",
-                    describe(exposures),
+                    sink=f"{file_var} (line {where[0]})", job=None if step.job.composite else step.job,
                 )
             elif workflow_run and _FROM_FILE.search(line):
                 yield self.finding(
@@ -118,4 +122,9 @@ class EnvInjection(Rule):
                     f"File contents are written to {file_var} in a `workflow_run` workflow. If the file came from "
                     "the triggering run's artifacts, a fork pull request controls it and can define any "
                     "environment variable for later steps.",
+                    confidence=Confidence.MEDIUM, data_flow=True,
+                    confidence_reason="actaudit can't see where the file comes from",
+                    flow=["file contents (possibly from the triggering run's artifact)",
+                          f"{file_var} (line {where[0]})"],
+                    impact=job_impact(step.job) if not step.job.composite else [],
                 )
