@@ -1,0 +1,42 @@
+# FIXED: least-privilege token, pinned actions, no long-lived cloud keys,
+# credentials not persisted, and only the build output is uploaded.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: List changed files
+        run: git diff --name-only HEAD~1 -- | tee changed.txt
+
+      - name: Release notes
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: printf '%s\n' "$MESSAGE" > notes.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    permissions:
+      contents: write
+    uses: example-org/shared-workflows/.github/workflows/publish.yml@0123456789abcdef0123456789abcdef01234567 # v1.4.0 (fictional)
+    secrets:
+      npm-token: ${{ secrets.NPM_TOKEN }}

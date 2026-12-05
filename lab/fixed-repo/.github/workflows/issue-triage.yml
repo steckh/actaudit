@@ -1,0 +1,50 @@
+# FIXED version of ../../vulnerable-repo/.github/workflows/issue-triage.yml
+name: Issue triage
+
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Log the new issue
+        env:
+          TITLE: ${{ github.event.issue.title }}
+        run: |
+          echo "New issue: $TITLE"
+
+      - name: Extract the command from the comment
+        id: command
+        env:
+          BODY: ${{ github.event.comment.body }}
+        run: |
+          echo "command=$BODY" >> "$GITHUB_OUTPUT"
+
+      - name: Run the command
+        if: startsWith(github.event.comment.body, '/label')
+        env:
+          COMMAND: ${{ steps.command.outputs.command }}
+        run: ./scripts/label.sh "$COMMAND"
+
+      - name: Thank the reporter
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            await github.rest.issues.createComment({
+              ...context.repo,
+              issue_number: context.issue.number,
+              body: `Thanks for reporting "${context.payload.issue.title}"!`
+            })
+
+      - name: Post a summary
+        uses: ./.github/actions/post-comment
+        with:
+          message: ${{ github.event.issue.body }}

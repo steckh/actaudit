@@ -1,0 +1,19 @@
+# FIXED: the input reaches the shell as an environment variable, so it is data, not code.
+name: Post comment
+description: Posts a message as a comment on the current issue
+
+inputs:
+  message:
+    description: Text to post
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ISSUE: ${{ github.event.issue.number }}
+        MESSAGE: ${{ inputs.message }}
+      run: |
+        gh issue comment "$ISSUE" --body "$MESSAGE"

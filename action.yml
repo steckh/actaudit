@@ -1,0 +1,59 @@
+name: actaudit
+description: Find exploitable security problems in GitHub Actions workflows (injection, pwn requests, unpinned actions, ...)
+author: steckh
+branding:
+  icon: shield
+  color: red
+
+inputs:
+  path:
+    description: Directory or file to scan
+    default: "."
+  format:
+    description: Report format (sarif, json or text)
+    default: sarif
+  output:
+    description: File to write the report to
+    default: actaudit.sarif
+  min-severity:
+    description: Hide findings below this severity (info, low, medium, high, critical)
+    default: low
+  fail-on:
+    description: Fail the step if a finding is at least this severe, or `none`
+    default: high
+  args:
+    description: Extra arguments, e.g. `--ignore AA005 --trust-owner my-org`
+    default: ""
+
+outputs:
+  report:
+    description: Path of the written report
+    value: ${{ steps.scan.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install actaudit
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        python3 -m venv "$RUNNER_TEMP/actaudit-venv"
+        "$RUNNER_TEMP/actaudit-venv/bin/python" -m pip install --quiet --disable-pip-version-check "$ACTION_PATH"
+
+    - name: Scan workflows
+      id: scan
+      shell: bash
+      env:
+        SCAN_PATH: ${{ inputs.path }}
+        FORMAT: ${{ inputs.format }}
+        OUTPUT: ${{ inputs.output }}
+        MIN_SEVERITY: ${{ inputs.min-severity }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        EXTRA_ARGS: ${{ inputs.args }}
+      run: |
+        echo "report=$OUTPUT" >> "$GITHUB_OUTPUT"
+        read -r -a extra <<< "$EXTRA_ARGS"
+        "$RUNNER_TEMP/actaudit-venv/bin/actaudit" scan "$SCAN_PATH" \
+          --format "$FORMAT" --output "$OUTPUT" \
+          --min-severity "$MIN_SEVERITY" --fail-on "$FAIL_ON" "${extra[@]}"

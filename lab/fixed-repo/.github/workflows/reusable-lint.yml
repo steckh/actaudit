@@ -1,0 +1,20 @@
+# FIXED: the input reaches the shell as an environment variable.
+name: Reusable lint
+
+on:
+  workflow_call:
+    inputs:
+      branch:
+        type: string
+        required: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          BRANCH: ${{ inputs.branch }}
+        run: echo "Linting branch $BRANCH"

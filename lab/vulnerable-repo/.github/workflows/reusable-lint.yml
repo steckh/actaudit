@@ -1,0 +1,18 @@
+# LAB FILE - deliberately vulnerable. ci.yml passes the PR branch name in as `branch`.
+name: Reusable lint
+
+on:
+  workflow_call:
+    inputs:
+      branch:
+        type: string
+        required: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: echo "Linting branch ${{ inputs.branch }}"

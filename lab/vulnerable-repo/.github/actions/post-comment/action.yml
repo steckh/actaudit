@@ -1,0 +1,18 @@
+# LAB FILE - deliberately vulnerable. The `message` input arrives from issue-triage.yml,
+# where it is the issue body, and is pasted into a shell command.
+name: Post comment
+description: Posts a message as a comment on the current issue
+
+inputs:
+  message:
+    description: Text to post
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh issue comment "${{ github.event.issue.number }}" --body "${{ inputs.message }}"

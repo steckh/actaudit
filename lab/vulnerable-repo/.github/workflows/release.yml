@@ -1,0 +1,40 @@
+# LAB FILE - deliberately vulnerable. The AWS key below is AWS's documented example key, not a real one.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: write-all
+
+env:
+  AWS_ACCESS_KEY_ID: AKIAIOSFODNN7EXAMPLE
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+
+      - id: changed
+        uses: tj-actions/changed-files@v45
+
+      - name: List changed files
+        run: |
+          echo "Changed: ${{ steps.changed.outputs.all_changed_files }}"
+
+      - name: Release notes
+        run: echo "${{ github.event.head_commit.message }}" > notes.txt
+
+      - name: Debug configuration
+        run: echo '${{ toJSON(secrets) }}' > debug.json
+
+      - uses: actions/upload-artifact@v3
+        with:
+          name: workspace
+          path: .
+
+  publish:
+    needs: build
+    uses: example-org/shared-workflows/.github/workflows/publish.yml@main
+    secrets: inherit

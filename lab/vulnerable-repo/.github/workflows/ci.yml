@@ -1,0 +1,23 @@
+# LAB FILE - deliberately vulnerable.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # Fork pull requests run on your own hardware.
+    runs-on: [self-hosted, linux, gpu]
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test
+
+  lint:
+    uses: ./.github/workflows/reusable-lint.yml
+    with:
+      branch: ${{ github.head_ref }}

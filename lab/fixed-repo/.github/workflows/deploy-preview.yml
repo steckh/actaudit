@@ -1,0 +1,41 @@
+# FIXED: the artifact is extracted outside the workspace, every value read from it is
+# validated, and untrusted strings only ever reach the shell through env vars.
+name: Deploy preview
+
+on:
+  workflow_run:
+    workflows: ["PR preview"]
+    types: [completed]
+
+permissions:
+  contents: read
+  deployments: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    if: github.event.workflow_run.conclusion == 'success'
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: preview-build
+          path: ${{ runner.temp }}/preview
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Validate PR metadata
+        run: |
+          pr_number=$(head -c 16 "$RUNNER_TEMP/preview/pr_number.txt")
+          [[ "$pr_number" =~ ^[0-9]+$ ]] || { echo "invalid PR number"; exit 1; }
+          echo "PR_NUMBER=$pr_number" >> "$GITHUB_ENV"
+
+      - name: Announce
+        env:
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: echo "Deploying $BRANCH"
+
+      - name: Deploy
+        uses: example-org/deploy-action@0123456789abcdef0123456789abcdef01234567 # v2.1.0 (fictional)
+        with:
+          api-token: ${{ secrets.DEPLOY_TOKEN }}
+          directory: ${{ runner.temp }}/preview
