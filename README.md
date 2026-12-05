@@ -159,7 +159,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: steckh/actaudit@<commit-sha>
+      - uses: steckh/actaudit@50a4379b87e4634d5d1f50df9c853390f6749951 # v0.1.0
         with:
           fail-on: high
       - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
