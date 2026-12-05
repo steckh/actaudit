@@ -1,0 +1,20 @@
+# Returns its input unchanged. Each caller should only get back what it passed in.
+# rules: AA001
+on:
+  workflow_call:
+    inputs:
+      text:
+        type: string
+    outputs:
+      text:
+        value: ${{ jobs.echo.outputs.text }}
+jobs:
+  echo:
+    runs-on: ubuntu-latest
+    outputs:
+      text: ${{ steps.e.outputs.text }}
+    steps:
+      - id: e
+        env:
+          TEXT: ${{ inputs.text }}
+        run: echo "text=$TEXT" >> "$GITHUB_OUTPUT"

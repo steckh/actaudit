@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from ..analysis import Analysis
 from ..expressions import find_expressions
 from ..models import Finding, Severity
-from ..taint import describe, rank
+from ..taint import rank
 from ..workflow import Step
 from ..yamlio import locate_in
 from .base import Options, Rule, RuleInfo
@@ -71,11 +71,12 @@ class TemplateInjection(Rule):
                     if not taints:
                         continue
                     exposures = rank(taints, analysis.triggers)
-                    top = exposures[0]
-                    yield self.finding(
-                        doc,
-                        locate_in(doc, parent, key, embedded.raw, occurrence),
-                        top.severity,
-                        f"`{embedded.raw}` is pasted into a {kind} before it runs. {top.reason}.",
-                        describe(exposures),
+                    position = locate_in(doc, parent, key, embedded.raw, occurrence)
+                    yield self.taint_finding(
+                        analysis,
+                        position,
+                        exposures,
+                        f"`{embedded.raw}` is pasted into a {kind} before it runs. {exposures[0].reason}.",
+                        sink=f"{kind} in {step.describe()} (line {position[0]})",
+                        job=None if step.job.composite else step.job,
                     )

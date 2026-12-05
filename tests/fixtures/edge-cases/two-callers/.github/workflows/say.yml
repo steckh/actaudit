@@ -1,0 +1,12 @@
+# One caller passes an issue title, the other a constant: critical, reported once.
+# rules: AA001
+on:
+  workflow_call:
+    inputs:
+      text:
+        type: string
+jobs:
+  say:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ inputs.text }}"  # expect: AA001/critical

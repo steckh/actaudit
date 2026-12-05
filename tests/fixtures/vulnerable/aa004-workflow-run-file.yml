@@ -1,0 +1,11 @@
+# File contents from an artifact written to GITHUB_ENV in a workflow_run workflow.
+# rules: AA004
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "PR_NUMBER=$(cat pr.txt)" >> "$GITHUB_ENV"  # expect: AA004/high

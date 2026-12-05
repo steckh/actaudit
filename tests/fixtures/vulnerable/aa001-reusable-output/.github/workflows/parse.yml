@@ -1,0 +1,16 @@
+# rules: AA001
+on:
+  workflow_call:
+    outputs:
+      target:
+        value: ${{ jobs.read.outputs.target }}
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    outputs:
+      target: ${{ steps.t.outputs.target }}
+    steps:
+      - id: t
+        env:
+          BODY: ${{ github.event.comment.body }}
+        run: echo "target=$BODY" >> "$GITHUB_OUTPUT"

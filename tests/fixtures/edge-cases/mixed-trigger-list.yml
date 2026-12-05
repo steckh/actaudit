@@ -1,0 +1,7 @@
+# rules: AA001
+on: [push, issues]
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ github.event.issue.title }}"  # expect: AA001/critical

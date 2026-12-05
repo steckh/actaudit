@@ -1,0 +1,13 @@
+# Passes a constant: the echoed value is safe here even though another caller passes an issue title.
+# rules: AA001
+on: push
+jobs:
+  call:
+    uses: ./.github/workflows/echo.yml
+    with:
+      text: release
+  use:
+    needs: call
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ needs.call.outputs.text }}"

@@ -1,0 +1,10 @@
+# A local composite action returns attacker-controlled text as an output.
+# rules: AA001
+on: issues
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - id: meta
+        uses: ./.github/actions/meta
+      - run: ./label.sh "${{ steps.meta.outputs.title }}"  # expect: AA001/critical

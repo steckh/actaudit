@@ -1,0 +1,10 @@
+# rules: AA001
+name: Outer
+inputs:
+  text: {}
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/inner
+      with:
+        value: ${{ inputs.text }}

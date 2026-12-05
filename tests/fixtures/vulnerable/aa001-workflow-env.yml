@@ -1,0 +1,10 @@
+# Untrusted value parked in workflow-level env, then expanded with ${{ env.X }}.
+# rules: AA001
+on: issue_comment
+env:
+  BODY: ${{ github.event.comment.body }}
+jobs:
+  respond:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ env.BODY }}"  # expect: AA001/critical

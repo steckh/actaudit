@@ -1,0 +1,9 @@
+# rules: AA001
+on: pull_request_target
+jobs:
+  welcome:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./.github/actions/greet
+        with:
+          who: ${{ github.event.pull_request.title }}

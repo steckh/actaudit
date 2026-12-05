@@ -4,7 +4,7 @@ import re
 from collections.abc import Iterator
 
 from ..analysis import Analysis
-from ..models import Finding, Severity
+from ..models import Confidence, Finding, Severity
 from ..workflow import Step, as_text
 from .base import Options, Rule, RuleInfo
 
@@ -111,4 +111,7 @@ class CredentialPersistence(Rule):
             f"This artifact contains the checkout directory, and {reason}; the GITHUB_TOKEN that actions/checkout "
             "stored in `.git/config` is published with it.",
             details,
+            confidence=Confidence.HIGH if severity is Severity.HIGH else Confidence.MEDIUM,
+            confidence_reason="" if severity is Severity.HIGH else
+            "the upload-artifact version behind this commit SHA isn't known",
         )

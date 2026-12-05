@@ -1,0 +1,10 @@
+# Taint crosses two composite actions.
+# rules: AA001
+on: issue_comment
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./.github/actions/outer
+        with:
+          text: ${{ github.event.comment.body }}

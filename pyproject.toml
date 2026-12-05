@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "actaudit"
-version = "0.1.0"
+version = "0.2.0"
 description = "Static security auditor for GitHub Actions workflows, with taint tracking across steps, jobs and reusable workflows."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -24,7 +24,7 @@ classifiers = [
 dependencies = ["ruamel.yaml>=0.18"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest>=8", "pytest-cov>=6", "ruff>=0.6"]
 
 [project.scripts]
 actaudit = "actaudit.cli:main"
@@ -38,6 +38,15 @@ include = ["src", "tests", "lab", "docs", "README.md", "LICENSE"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.coverage.run]
+source = ["actaudit"]
+branch = true
+omit = ["*/actaudit/__main__.py"]
+
+[tool.coverage.report]
+skip_covered = true
+exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError"]
 
 [tool.ruff]
 line-length = 120

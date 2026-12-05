@@ -82,6 +82,19 @@ def test_fetch_repository_lists_only_root_and_dot_github(monkeypatch, tmp_path):
     assert not any("recursive" in url and "trunk" in url for url in calls)  # never lists the whole repo
 
 
+def test_fetch_repository_uses_the_canonical_name_of_a_moved_repository(monkeypatch, tmp_path):
+    # facebook/react now answers as react/react, and its workflows call `react/react/...@main`.
+    def fake_get(url, token, accept="application/vnd.github+json"):
+        if url.endswith("/repos/old-org/app"):
+            return json.dumps({"full_name": "new-org/app", "default_branch": "main"}).encode()
+        if url.endswith("/repos/new-org/app/git/trees/main"):
+            return json.dumps({"tree": []}).encode()
+        raise AssertionError(url)
+
+    monkeypatch.setattr(remote, "_get", fake_get)
+    assert fetch_repository("old-org/app", tmp_path).label == "new-org/app@main"
+
+
 def test_network_errors_become_remote_errors(monkeypatch):
     from http.client import IncompleteRead
 
@@ -92,3 +105,27 @@ def test_network_errors_become_remote_errors(monkeypatch):
     monkeypatch.setattr(remote.time, "sleep", lambda s: None)
     with pytest.raises(RemoteError, match="network error"):
         remote._get("https://api.github.com/x", None)
+
+
+def test_token_is_not_forwarded_on_redirects(monkeypatch):
+    seen = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b"{}"
+
+    def capture(request, timeout):
+        seen.append(request)
+        return Response()
+
+    monkeypatch.setattr(remote, "urlopen", capture)
+    remote._get("https://api.github.com/x", "secret-token")
+    [request] = seen
+    assert request.unredirected_hdrs.get("Authorization") == "Bearer secret-token"
+    assert "Authorization" not in request.headers  # headers are what urllib copies onto a redirect

@@ -1,0 +1,11 @@
+# workflow_run exposes the triggering run's branch name, which a fork chooses.
+# rules: AA001
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "CI finished for ${{ github.event.workflow_run.head_branch }}"  # expect: AA001/critical

@@ -1,0 +1,19 @@
+# A matrix built from attacker-influenced job output.
+# rules: AA001
+on: pull_request_target
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      branches: ${{ steps.b.outputs.list }}
+    steps:
+      - id: b
+        run: echo 'list=["${{ github.head_ref }}"]' >> "$GITHUB_OUTPUT"  # expect: AA001/critical
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        branch: ${{ fromJSON(needs.plan.outputs.branches) }}
+    steps:
+      - run: echo "Building ${{ matrix.branch }}"  # expect: AA001/critical

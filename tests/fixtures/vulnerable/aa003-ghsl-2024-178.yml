@@ -1,0 +1,26 @@
+# Minimized from RSSHub's route-test workflow, GHSL-2024-178
+# (https://securitylab.github.com/advisories/GHSL-2024-178_RSSHub/): the artifact is extracted into the
+# workspace, so a fork's run can add a package.json whose scripts `pnpm i` then executes.
+# rules: AA003
+on:
+  workflow_run:
+    workflows: [PR - Docker build test]
+    types: [completed]
+jobs:
+  testRoute:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Fetch Docker image
+        uses: dawidd6/action-download-artifact@v6  # expect: AA003/high
+        with:
+          workflow: ${{ github.event.workflow_run.workflow_id }}
+          run_id: ${{ github.event.workflow_run.id }}
+          name: docker-image
+      - name: Import Docker image
+        run: zstd -d --stdout rsshub.tar.zst | docker load
+      - name: Install dependencies (pnpm)
+        run: pnpm i

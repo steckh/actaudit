@@ -1,0 +1,29 @@
+name: Missed detection
+description: actaudit doesn't report a vulnerable pattern
+labels: [false-negative]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If the workflow belongs to someone else and is exploitable, report it to them privately first
+        (see SECURITY.md), and share a minimal reproduction here only after it is fixed.
+  - type: input
+    id: version
+    attributes:
+      label: actaudit version
+    validations:
+      required: true
+  - type: textarea
+    id: workflow
+    attributes:
+      label: Smallest vulnerable workflow
+      render: yaml
+    validations:
+      required: true
+  - type: textarea
+    id: attack
+    attributes:
+      label: The attack
+      description: Who can trigger it, how the data reaches the sink, and what they gain.
+    validations:
+      required: true

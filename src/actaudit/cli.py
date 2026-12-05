@@ -1,4 +1,4 @@
-"""Command-line interface: `actaudit scan`, `actaudit rules`, `actaudit explain`."""
+"""Command-line interface: `actaudit scan`, `report`, `compare`, `rules` and `explain`."""
 
 from __future__ import annotations
 
@@ -10,6 +10,9 @@ import tempfile
 from pathlib import Path
 
 from . import __version__
+from .baseline import BaselineError, compare_reports, load_baseline
+from .fix import plan_fixes, write_fixes
+from .html_report import render_html
 from .models import Severity
 from .remote import RemoteError, fetch_repository
 from .reporting import (
@@ -19,12 +22,15 @@ from .reporting import (
     render_rules_table,
     render_sarif,
     render_text,
+    score_line,
     summary_line,
 )
+from .resolve import DependencyResolver, default_cache_dir
 from .rules import Options, find_rule
 from .scanner import scan
+from .score import compute_score, parse_weights
 
-COMMANDS = ("scan", "rules", "explain")
+COMMANDS = ("scan", "report", "fix", "compare", "rules", "explain")
 EXIT_OK, EXIT_FINDINGS, EXIT_ERROR = 0, 1, 2
 
 
@@ -49,12 +55,65 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
 
     scan_cmd = commands.add_parser("scan", help="scan workflow and composite action files (default)")
+    _add_scan_options(scan_cmd, formats=("text", "json", "sarif", "html"), default_format="text", output=None,
+                      score=False)
+    report_cmd = commands.add_parser(
+        "report", help="write an HTML report: posture overview, threat paths, findings and score",
+        description="Scan like `actaudit scan` and write a self-contained HTML report.")
+    _add_scan_options(report_cmd, formats=("html",), default_format="html", output="actaudit-report.html",
+                      score=True)
+    report_cmd.set_defaults(fail_on=None)  # a report is for reading; use `scan` to gate CI
+
+    fix_cmd = commands.add_parser(
+        "fix", help="move untrusted `${{ }}` in run: scripts into env: (shows a diff; --write applies it)",
+        description="Rewrite template injections (AA001) in `run:` scripts to pass the value through `env:`. Only "
+                    "edits that keep the script's behaviour are made; the rest are listed with a suggestion. Every "
+                    "change is verified (re-parsed and rescanned) before it is written. Permissions and other "
+                    "settings are never changed.")
+    fix_cmd.add_argument("paths", nargs="*", metavar="PATH",
+                         help="files or directories to fix (default: the current directory)")
+    mode = fix_cmd.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="show the diff without changing files (default)")
+    mode.add_argument("--write", action="store_true", help="apply the verified changes to the files")
+    fix_cmd.add_argument("--no-color", action="store_true", help="disable colored output")
+
+    compare_cmd = commands.add_parser("compare", help="show what changed between two JSON reports")
+    compare_cmd.add_argument("old", type=Path, help="the earlier report (e.g. from the base branch)")
+    compare_cmd.add_argument("new", type=Path, help="the later report")
+    compare_cmd.add_argument("--fail-on", type=_fail_on, default=Severity.HIGH, metavar="LEVEL",
+                             help="exit with status 1 if a new or worsened finding is at least LEVEL (default: high)")
+
+    rules_cmd = commands.add_parser("rules", help="list the rules")
+    rules_cmd.add_argument("--markdown", action="store_true", help="print the full rule reference as Markdown")
+
+    explain_cmd = commands.add_parser("explain", help="show the documentation for one rule")
+    explain_cmd.add_argument("rule", help="rule id or name, e.g. AA001 or template-injection")
+    return parser
+
+
+def _weights(value: str) -> dict:
+    try:
+        return parse_weights(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
+def _add_scan_options(scan_cmd: argparse.ArgumentParser, *, formats: tuple[str, ...], default_format: str,
+                      output: str | None, score: bool) -> None:
     scan_cmd.add_argument("paths", nargs="*", metavar="PATH",
                           help="files or directories to scan (default: the current directory)")
     scan_cmd.add_argument("--repo", metavar="OWNER/REPO[@REF]",
                           help="download and scan a public GitHub repository's workflows (read-only)")
-    scan_cmd.add_argument("-f", "--format", choices=("text", "json", "sarif"), default="text")
-    scan_cmd.add_argument("-o", "--output", metavar="FILE", help="write the report to FILE instead of stdout")
+    scan_cmd.add_argument("-f", "--format", choices=formats, default=default_format)
+    scan_cmd.add_argument("-o", "--output", metavar="FILE", default=output,
+                          help=f"write the report to FILE (default: {output or 'stdout'})")
+    scored = scan_cmd.add_mutually_exclusive_group()
+    scored.add_argument("--score", dest="score", action="store_true", default=score,
+                        help="include the security score" + (" (default)" if score else ""))
+    scored.add_argument("--no-score", dest="score", action="store_false",
+                        help="leave the security score out" + ("" if score else " (default)"))
+    scan_cmd.add_argument("--score-weights", type=_weights, metavar="LEVEL=POINTS,...",
+                          help="points each finding costs by severity (default: critical=25,high=10,medium=4,low=1)")
     scan_cmd.add_argument("--min-severity", type=_severity, default=Severity.LOW, metavar="LEVEL",
                           help="hide findings below LEVEL: info, low, medium, high, critical (default: low)")
     scan_cmd.add_argument("--fail-on", type=_fail_on, default=Severity.HIGH, metavar="LEVEL",
@@ -65,18 +124,28 @@ def build_parser() -> argparse.ArgumentParser:
                           help="skip files whose path matches GLOB; repeatable")
     scan_cmd.add_argument("--trust-owner", action="append", default=[], metavar="OWNER",
                           help="treat actions from OWNER like GitHub's own when checking pins; repeatable")
+    scan_cmd.add_argument("--baseline", metavar="FILE", type=Path,
+                          help="compare with an earlier JSON report: hide findings already in it, report what is "
+                               "new or resolved, and apply --fail-on to new findings only")
+    scan_cmd.add_argument("--include-baselined", action="store_true",
+                          help="with --baseline, also list findings that were already in the baseline")
+    network = scan_cmd.add_argument_group(
+        "third-party dependencies (network access, off by default; set GITHUB_TOKEN for higher API limits)")
+    network.add_argument("--resolve-remote", action="store_true",
+                         help="download the action.yml / workflow files of third-party actions and reusable "
+                              "workflows (read-only) to follow data flows into them and check their own pins")
+    network.add_argument("--verify-pins", action="store_true",
+                         help="check that `@<sha> # vX.Y.Z` comments name a tag pointing at that commit "
+                              "(GitHub API; implies --resolve-remote)")
+    network.add_argument("--cache-dir", type=Path, metavar="DIR",
+                         help=f"where downloaded files are cached (default: {default_cache_dir()})")
+    network.add_argument("--no-cache", action="store_true", help="don't reuse or keep downloaded files")
     scan_cmd.add_argument("--no-color", action="store_true", help="disable colored output")
-
-    rules_cmd = commands.add_parser("rules", help="list the rules")
-    rules_cmd.add_argument("--markdown", action="store_true", help="print the full rule reference as Markdown")
-
-    explain_cmd = commands.add_parser("explain", help="show the documentation for one rule")
-    explain_cmd.add_argument("rule", help="rule id or name, e.g. AA001 or template-injection")
-    return parser
 
 
 def _use_color(args: argparse.Namespace) -> bool:
-    if args.no_color or args.output or args.format != "text" or os.environ.get("NO_COLOR"):
+    if args.no_color or getattr(args, "output", None) or getattr(args, "format", "text") != "text" or \
+            os.environ.get("NO_COLOR"):
         return False
     if os.environ.get("FORCE_COLOR"):
         return True
@@ -107,12 +176,38 @@ def _resolve_ignores(values: list[str], parser: argparse.ArgumentParser) -> set[
     return ids
 
 
+def _label(path: Path) -> str:
+    """How a scanned path is named in a report: relative to the current directory when inside it, else its name."""
+    resolved, here = path.resolve(), Path.cwd().resolve()
+    if resolved == here:
+        return here.name or resolved.as_posix()
+    try:
+        return resolved.relative_to(here).as_posix()
+    except ValueError:
+        return resolved.name or resolved.as_posix()
+
+
 def _run_scan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.repo and args.paths:
         parser.error("give either PATHs or --repo, not both")
     ignore = _resolve_ignores(args.ignore, parser)
     options = Options(trusted_owners=frozenset(o.lower() for o in args.trust_owner))
-    settings = dict(min_severity=args.min_severity, ignore=ignore, excludes=args.exclude, options=options)
+    baseline = None
+    if args.baseline is not None:
+        try:
+            baseline = load_baseline(args.baseline)
+        except BaselineError as exc:
+            print(f"actaudit: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+    dependencies = None
+    if args.resolve_remote or args.verify_pins:
+        dependencies = DependencyResolver(
+            cache_dir=None if args.no_cache else (args.cache_dir or default_cache_dir()),
+            token=os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"),
+            verify_pins=args.verify_pins,
+        )
+    settings = dict(min_severity=args.min_severity, ignore=ignore, excludes=args.exclude, options=options,
+                    baseline=baseline, include_baselined=args.include_baselined, dependencies=dependencies)
 
     if args.repo:
         with tempfile.TemporaryDirectory(prefix="actaudit-") as tmp:
@@ -126,29 +221,109 @@ def _run_scan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 print("actaudit: warning: the repository is large; only part of it was fetched", file=sys.stderr)
             repository = f"{fetched.owner}/{fetched.repo}"
             result = scan([Path(tmp)], display_base=Path(tmp), repository=repository, **settings)
+            target = fetched.label
     else:
         result = scan([Path(p) for p in (args.paths or ["."])], **settings)
+        target = ", ".join(_label(Path(p)) for p in args.paths or ["."])
 
+    score = None
+    if args.score and result.files:  # nothing scanned is not a perfect score
+        score = compute_score([*result.findings, *result.baselined], args.score_weights)
     if args.format == "json":
-        report = render_json(result)
+        report = render_json(result, score=score)
     elif args.format == "sarif":
         report = render_sarif(result)
+    elif args.format == "html":
+        report = render_html(result, target=target, score=score)
     else:
         width = min(shutil.get_terminal_size((100, 24)).columns, 120)
-        report = render_text(result, color=_use_color(args), width=width)
+        report = render_text(result, color=_use_color(args), width=width, score=score)
 
     if args.output:
         Path(args.output).write_text(report, encoding="utf-8")
         print(summary_line(result), file=sys.stderr)
-        for error in result.errors:
+        if score is not None:
+            print(score_line(score), file=sys.stderr)
+        if args.format == "html":
+            print(f"Wrote {args.output}", file=sys.stderr)
+        for error in [*result.errors, *result.notes]:
             print(f"warning: {error}", file=sys.stderr)
     else:
         sys.stdout.write(report)
 
     if not result.files and result.errors:
         return EXIT_ERROR
-    if args.fail_on is not None and any(f.severity >= args.fail_on for f in result.findings):
+    gating = result.baseline.worse if result.baseline is not None else result.findings
+    if args.fail_on is not None and any(f.severity >= args.fail_on for f in gating):
         return EXIT_FINDINGS
+    return EXIT_OK
+
+
+def _run_compare(args: argparse.Namespace) -> int:
+    try:
+        old, new = load_baseline(args.old), load_baseline(args.new)
+    except BaselineError as exc:
+        print(f"actaudit: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    added, resolved, changed = compare_reports(old, new)
+    out = []
+    for title, entries in (("New", added), ("Resolved", resolved)):
+        out.append(f"{title} ({len(entries)}):")
+        out += [f"  {e.severity.label.upper():<8} {e.rule_id} {e.path}:{e.line}  {e.message.split('. ')[0]}"
+                for e in entries] or ["  none"]
+    out.append(f"Severity changed ({len(changed)}):")
+    out += [f"  {a.severity.label} -> {b.severity.label}  {b.rule_id} {b.path}:{b.line}"
+            for a, b in changed] or ["  none"]
+    sys.stdout.write("\n".join(out) + "\n")
+    worse = added + [b for a, b in changed if b.severity > a.severity]
+    if args.fail_on is not None and any(e.severity >= args.fail_on for e in worse):
+        return EXIT_FINDINGS
+    return EXIT_OK
+
+
+def _run_fix(args: argparse.Namespace) -> int:
+    result = plan_fixes([Path(p) for p in (args.paths or ["."])])
+    color = _use_color(args)
+
+    def paint(text: str, code: str) -> str:
+        return f"\033[{code}m{text}\033[0m" if color else text
+
+    out: list[str] = []
+    for plan in result.changed:
+        for line in plan.diff().splitlines():
+            code = "1" if line.startswith(("---", "+++")) else "36" if line.startswith("@@") else \
+                "32" if line.startswith("+") else "31" if line.startswith("-") else ""
+            out.append(paint(line, code) if code else line)
+    fixed = sum(p.replaced for p in result.changed)
+    steps = sum(len(p.steps) for p in result.changed)
+    if result.reviews:
+        out += ["", f"Needs manual review ({len(result.reviews)}):"]
+        for review in result.reviews:
+            out.append(f"  {review.path}:{review.line}:{review.column}  {review.expression}")
+            out.append(f"      {review.reason}" + (f"; suggested: {review.suggestion}" if review.suggestion else ""))
+    for error in result.errors:
+        out.append(paint(f"warning: {error}", "33"))
+    if out:
+        out.append("")
+    if not fixed:
+        out.append("No template injection can be fixed automatically." if result.reviews else
+                   "Nothing to fix: no template injections found.")
+    elif not result.verified:
+        out.append("The fix could not be verified, so no file was changed.")
+    else:
+        files = len(result.changed)
+        what = f"{fixed} expression{'s' if fixed != 1 else ''} in {steps} step{'s' if steps != 1 else ''} " \
+               f"({files} file{'s' if files != 1 else ''})"
+        verified = f"verified: the files parse to the intended workflows and {result.removed} template " \
+                   "injection finding(s) are gone with nothing new"
+        if args.write:
+            write_fixes(result)
+            out.append(f"Moved {what} into env:, {verified}.")
+        else:
+            out.append(f"Would move {what} into env:, {verified}. Run with --write to apply.")
+    sys.stdout.write("\n".join(out) + "\n")
+    if fixed and not result.verified:
+        return EXIT_ERROR
     return EXIT_OK
 
 
@@ -170,4 +345,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(f"unknown rule {args.rule!r}; see `actaudit rules`")
         sys.stdout.write(render_rule(rule))
         return EXIT_OK
+    if args.command == "compare":
+        return _run_compare(args)
+    if args.command == "fix":
+        return _run_fix(args)
     return _run_scan(args, parser)

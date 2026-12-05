@@ -1,0 +1,12 @@
+# A reusable workflow with typed inputs; permissions come from the caller.
+on:
+  workflow_call:
+    inputs:
+      dry-run:
+        type: boolean
+        default: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make release DRY_RUN=${{ inputs.dry-run }}

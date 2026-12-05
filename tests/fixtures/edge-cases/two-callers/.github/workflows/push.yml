@@ -1,0 +1,7 @@
+# rules: AA001
+on: push
+jobs:
+  call:
+    uses: ./.github/workflows/say.yml
+    with:
+      text: release

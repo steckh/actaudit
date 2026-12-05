@@ -1,0 +1,8 @@
+# Wiki edits (gollum) can be made by anyone when the wiki is public and editable.
+# rules: AA001
+on: gollum
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Updated ${{ github.event.pages[0].page_name }}"  # expect: AA001/critical

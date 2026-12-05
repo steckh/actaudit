@@ -5,12 +5,14 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatch
 from pathlib import Path
 
-from .analysis import analyze_all
-from .models import Finding, Severity
+from .analysis import Analysis, analyze_all
+from .baseline import BaselineDiff, BaselineEntry, compare
+from .models import Category, Confidence, Finding, Location, Severity
+from .resolve import DependencyResolver
 from .rules import RULES, Options
 from .yamlio import ACTION_FILENAMES, Document, LoadError, classify, load_yaml
 
@@ -28,6 +30,12 @@ class ScanResult:
     files: list[str] = field(default_factory=list)  # display paths of analyzed workflow/action files
     errors: list[str] = field(default_factory=list)
     suppressed: int = 0
+    baseline: BaselineDiff | None = None  # set when compared with --baseline
+    hidden_baselined: int = 0  # unchanged baseline findings left out of `findings`
+    baselined: list[Finding] = field(default_factory=list, repr=False)  # those findings, for the score
+    notes: list[str] = field(default_factory=list)  # warnings from resolving third-party dependencies
+    documents: list[Document] = field(default_factory=list, repr=False)
+    analyses: list = field(default_factory=list, repr=False)  # Analysis objects, for posture reporting
 
 
 def discover(target: Path) -> list[Path]:
@@ -135,27 +143,130 @@ def load_documents(targets: Iterable[Path], *, excludes: Iterable[str] = (), dis
     return documents, errors
 
 
+# Data-flow rules whose findings inside a fetched third-party file are reported at your call site.
+_FOLLOWED_INTO_DEPENDENCIES = frozenset({"AA001", "AA004"})
+
+
+def _call_sites(analyses: dict[Path, Analysis]) -> dict[Path, list[tuple[Document, int]]]:
+    sites: dict[Path, list[tuple[Document, int]]] = {}
+    for analysis in analyses.values():
+        for call in analysis.calls:
+            line = call.origin.rpartition(":")[2]
+            if line.isdigit():
+                sites.setdefault(call.target, []).append((analysis.doc, int(line)))
+    return sites
+
+
+def _user_sites(path: Path, sites: dict[Path, list[tuple[Document, int]]], seen: frozenset[Path] = frozenset()
+                ) -> list[tuple[Document, int]]:
+    """The places in your own files from which a fetched file is (transitively) used."""
+    out: list[tuple[Document, int]] = []
+    for doc, line in sites.get(path, []):
+        if not doc.remote:
+            out.append((doc, line))
+        elif doc.path not in seen:
+            out += _user_sites(doc.path, sites, seen | {path})
+    return out
+
+
+def _rehome(findings: list[Finding], remote: Document, analyses: dict[Path, Analysis],
+            by_display: dict[str, Document]) -> list[Finding]:
+    """Report data flows found inside third-party code at the `uses:` line in your workflow that reaches it."""
+    sites = _call_sites(analyses)
+    out = []
+    for finding in findings:
+        if finding.severity < Severity.MEDIUM or not finding.flow:
+            continue  # only real flows: a third-party file's own dormant patterns are not your problem
+        targets: list[tuple[Document, int]] = []
+        if finding.origins:
+            display, _, line = finding.origins[0].rpartition(":")
+            if display in by_display and line.isdigit():
+                targets = [(by_display[display], int(line))]
+        if not targets:
+            targets = _user_sites(remote.path, sites)
+        name = remote.display
+        for doc, line in targets:
+            text = doc.line(line)
+            column = (text.find("uses:") + 6) if "uses:" in text else len(text) - len(text.lstrip()) + 1
+            # `uses: owner/repo/...@main` from owner/repo itself is your own code, fetched at that ref
+            own = bool(remote.repository and doc.repository and remote.repository.lower() == doc.repository.lower())
+            inside = f"Inside `{name}` (this repository, at that ref)" if own else f"Inside the third-party `{name}`"
+            out.append(replace(
+                finding,
+                location=Location(doc.display, line, max(column, 1)),
+                snippet=text.rstrip(),
+                message=f"{inside}: {finding.message}",
+                details=[f"in {name}, line {finding.location.line}: {finding.snippet.strip()}", *finding.details],
+            ))
+    return out
+
+
+def _correlate(finding: Finding, findings: list[Finding]) -> Finding:
+    """Connect findings that form one attack chain across files.
+
+    A cache restored by a release job (AA014) is only a theoretical risk on its own; it becomes a concrete path
+    when the same repository has a way for outsiders to run code in a default-branch workflow (a critical AA001
+    or AA002 finding), because that code can write the cache the release restores.
+    """
+    if finding.rule_id != "AA014":
+        return finding
+    entry = next((f for f in sorted(findings, key=Finding.sort_key)
+                  if f.rule_id in ("AA001", "AA002") and f.severity is Severity.CRITICAL), None)
+    if entry is None:
+        return finding
+    where = f"{entry.location.path}:{entry.location.line}"
+    return replace(
+        finding,
+        severity=Severity.HIGH,
+        confidence=Confidence.HIGH,
+        confidence_reason="",
+        category=Category.DATA_FLOW,
+        details=[*finding.details, f"entry point: {entry.rule_id} {entry.rule_name} at {where} lets outsiders run "
+                                   "code on the default branch, where it can write this cache"],
+        flow=[*(entry.flow[:1] or [f"{entry.rule_id} at {where}"]), f"code execution at {where}",
+              "GitHub Actions cache (default branch scope)",
+              f"restored by this release job (line {finding.location.line})"],
+    )
+
+
 def scan(targets: Iterable[Path | str], *, min_severity: Severity = Severity.LOW, ignore: Iterable[str] = (),
          excludes: Iterable[str] = (), options: Options | None = None,
-         display_base: Path | None = None, repository: str | None = None) -> ScanResult:
-    options = options or Options()
+         display_base: Path | None = None, repository: str | None = None,
+         baseline: list[BaselineEntry] | None = None, include_baselined: bool = False,
+         dependencies: DependencyResolver | None = None) -> ScanResult:
+    """Scan files; with `dependencies`, third-party actions and reusable workflows they use are fetched too."""
     ignored = {rule_id.upper() for rule_id in ignore}
     documents, errors = load_documents([Path(t) for t in targets], excludes=excludes, display_base=display_base,
                                        repository=repository)
     by_display = {doc.display: doc for doc in documents}
+    extra: list[Document] = []
+    if dependencies is not None:
+        extra = dependencies.collect(documents)
+        options = replace(options or Options(), dependencies=dependencies)
+    options = options or Options()
 
     findings: list[Finding] = []
-    for analysis in analyze_all(documents).values():
+    analyses = analyze_all(documents + extra, resolver=dependencies)
+    own = {doc.path for doc in documents}
+    for analysis in analyses.values():
+        mine = analysis.doc.path in own
         for rule in RULES:
-            if rule.info.id in ignored:
+            if rule.info.id in ignored or (not mine and rule.info.id not in _FOLLOWED_INTO_DEPENDENCIES):
                 continue
             try:
-                findings.extend(rule.check(analysis, options))
+                found = list(rule.check(analysis, options))
             except Exception as exc:  # one bad file or rule must not hide every other result
                 errors.append(f"{analysis.doc.display}: internal error in {rule.info.id}: "
                               f"{type(exc).__name__}: {exc}")
+                continue
+            findings += found if mine else _rehome(found, analysis.doc, analyses, by_display)
 
-    result = ScanResult(files=sorted(by_display), errors=errors)
+    result = ScanResult(files=sorted(by_display), errors=errors, documents=documents,
+                        analyses=[a for a in analyses.values() if a.doc.path in own])
+    if dependencies is not None:
+        result.notes = list(dependencies.notes)
+    unsuppressed = [f for f in findings if (d := by_display.get(f.location.path)) is None or not _suppressed(d, f)]
+    findings = [_correlate(f, unsuppressed) for f in findings]
     for finding in _dedupe(findings):
         doc = by_display.get(finding.location.path)
         if doc is not None and _suppressed(doc, finding):
@@ -163,4 +274,11 @@ def scan(targets: Iterable[Path | str], *, min_severity: Severity = Severity.LOW
         elif finding.severity >= min_severity:
             result.findings.append(finding)
     result.findings.sort(key=Finding.sort_key)
+    if baseline is not None:
+        result.baseline = compare(result.findings, [e for e in baseline if e.severity >= min_severity])
+        if not include_baselined:
+            kept = [f for f in result.findings if f.status != "unchanged"]
+            result.baselined = [f for f in result.findings if f.status == "unchanged"]
+            result.hidden_baselined = len(result.baselined)
+            result.findings = kept
     return result

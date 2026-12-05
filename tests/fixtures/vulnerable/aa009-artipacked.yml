@@ -1,0 +1,12 @@
+# The checkout token in .git/config ends up inside the uploaded artifact.
+# rules: AA009
+on: push
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/upload-artifact@v4.3.0  # expect: AA009/high
+        with:
+          name: workspace
+          path: .

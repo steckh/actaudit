@@ -1,0 +1,18 @@
+# Value passed between jobs with outputs and needs.
+# rules: AA001
+on: issue_comment
+jobs:
+  parse:
+    runs-on: ubuntu-latest
+    outputs:
+      command: ${{ steps.cmd.outputs.command }}
+    steps:
+      - id: cmd
+        env:
+          BODY: ${{ github.event.comment.body }}
+        run: echo "command=${BODY#/}" >> "$GITHUB_OUTPUT"
+  run:
+    needs: parse
+    runs-on: ubuntu-latest
+    steps:
+      - run: make ${{ needs.parse.outputs.command }}  # expect: AA001/critical

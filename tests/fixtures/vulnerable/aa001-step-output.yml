@@ -1,0 +1,12 @@
+# Value laundered through a step output.
+# rules: AA001
+on: issues
+jobs:
+  parse:
+    runs-on: ubuntu-latest
+    steps:
+      - id: meta
+        env:
+          TITLE: ${{ github.event.issue.title }}
+        run: echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+      - run: ./scripts/triage --title "${{ steps.meta.outputs.title }}"  # expect: AA001/critical
