@@ -19,7 +19,7 @@ from .fix import plan_fixes, write_fixes
 from .html_report import render_html
 from .init import initialize
 from .models import Severity
-from .remote import RemoteError, fetch_repository
+from .remote import RemoteError, fetch_repository, is_github_link, parse_spec
 from .reporting import (
     render_compact,
     render_github,
@@ -133,9 +133,11 @@ def _weights(value: str) -> dict:
 def _add_scan_options(scan_cmd: argparse.ArgumentParser, *, formats: tuple[str, ...], default_format: str,
                       output: str | None, score: bool) -> None:
     scan_cmd.add_argument("paths", nargs="*", metavar="PATH",
-                          help="files or directories to scan (default: the current directory)")
-    scan_cmd.add_argument("--repo", metavar="OWNER/REPO[@REF]",
-                          help="download and scan a public GitHub repository's workflows (read-only)")
+                          help="files or directories to scan (default: the current directory), or a github.com "
+                               "link")
+    scan_cmd.add_argument("--repo", metavar="OWNER/REPO[@REF] or URL",
+                          help="download and scan a public GitHub repository's workflows (read-only); a link to a "
+                               "branch, tag, commit, pull request or workflow file works too")
     scan_cmd.add_argument("-f", "--format", choices=formats, default=default_format,
                           help="text (default for scan): findings with code and fix; compact: one line each; json; "
                                "sarif (code scanning); html; github (pull request annotations)"
@@ -227,9 +229,37 @@ def _label(path: Path) -> str:
         return resolved.name or resolved.as_posix()
 
 
+def _github_target(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    """`actaudit https://github.com/...`: a link in place of a path means --repo."""
+    links = [p for p in args.paths if is_github_link(p) and not Path(p).exists()]
+    if not links:
+        return
+    if len(args.paths) > 1 or args.repo:
+        parser.error("give one github.com link, or local PATHs, not both")
+    args.repo, args.paths = links[0], []
+
+
+def _missing_repo_hint(paths: list[str]) -> str | None:
+    """`actaudit octo/repo` with no such directory: they probably meant the GitHub repository."""
+    for path in paths:
+        if Path(path).exists() or path.count("/") != 1:
+            continue
+        try:
+            owner, repo, _ = parse_spec(path)
+        except RemoteError:
+            continue
+        return f"there is no directory {path!r} here; to scan GitHub's {owner}/{repo}, run `actaudit --repo {path}`"
+    return None
+
+
 def _run_scan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    _github_target(args, parser)
     if args.repo and args.paths:
         parser.error("give either PATHs or --repo, not both")
+    hint = None if args.repo else _missing_repo_hint(args.paths)
+    if hint:
+        print(f"actaudit: {hint}", file=sys.stderr)
+        return EXIT_ERROR
     config = Config()
     if not args.no_config and not args.repo:
         path = args.config or find_config([Path(p) for p in args.paths or ["."]])
@@ -285,6 +315,15 @@ def _run_scan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             repository = f"{fetched.owner}/{fetched.repo}"
             result = scan([Path(tmp)], display_base=Path(tmp), repository=repository, **settings)
             target = fetched.label
+            if fetched.focus is not None:  # a link to one file: the whole repository is analysed, that file reported
+                if fetched.focus in fetched.files:
+                    result.findings = [f for f in result.findings if f.location.path == fetched.focus]
+                    target = f"{fetched.label}: {fetched.focus}"
+                    print(f"Reporting {fetched.focus} only (the other files were analysed for flows into it)",
+                          file=sys.stderr)
+                else:
+                    print(f"actaudit: {fetched.focus} isn't a workflow or action file; showing the whole "
+                          "repository", file=sys.stderr)
     else:
         result = scan([Path(p) for p in (args.paths or ["."])], **settings)
         target = ", ".join(_label(Path(p)) for p in args.paths or ["."])

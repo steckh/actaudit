@@ -129,3 +129,91 @@ def test_token_is_not_forwarded_on_redirects(monkeypatch):
     [request] = seen
     assert request.unredirected_hdrs.get("Authorization") == "Bearer secret-token"
     assert "Authorization" not in request.headers  # headers are what urllib copies onto a redirect
+
+
+# --- github.com links ---------------------------------------------------------------------------------------
+
+from actaudit.remote import Target, is_github_link, parse_target  # noqa: E402
+
+
+@pytest.mark.parametrize(("link", "expected"), [
+    ("https://github.com/octo/repo", Target("octo", "repo")),
+    ("http://www.github.com/octo/repo/", Target("octo", "repo")),
+    ("github.com/octo/repo.git", Target("octo", "repo")),
+    ("git@github.com:octo/repo.git", Target("octo", "repo")),
+    ("ssh://git@github.com/octo/repo", Target("octo", "repo")),
+    ("https://github.com/octo/repo/tree/release/1.x", Target("octo", "repo", tail=("release", "1.x"))),
+    ("https://github.com/octo/repo/blob/main/.github/workflows/ci.yml?plain=1#L10",
+     Target("octo", "repo", tail=("main", ".github", "workflows", "ci.yml"), blob=True)),
+    ("https://github.com/octo/repo/commit/0123abc", Target("octo", "repo", ("0123abc",))),
+    ("https://github.com/octo/repo/releases/tag/v2.0.1", Target("octo", "repo", ("v2.0.1",))),
+    ("https://github.com/octo/repo/pull/42/files", Target("octo", "repo", pull=42)),
+    ("https://github.com/octo/repo/issues/7", Target("octo", "repo")),
+    ("https://github.com/octo/repo/tree/feature%2Fx", Target("octo", "repo", tail=("feature/x",))),
+    ("octo/repo@v1", Target("octo", "repo", ("v1",))),
+])
+def test_parse_target(link, expected):
+    assert parse_target(link) == expected
+
+
+@pytest.mark.parametrize("link", ["https://github.com/octo", "https://github.com/", "https://github.com/../x/y",
+                                  "https://github.com/octo/repo/tree/main/../../etc"])
+def test_parse_target_rejects(link):
+    with pytest.raises(RemoteError):
+        parse_target(link)
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("https://github.com/octo/repo", True), ("github.com/octo/repo", True), ("git@github.com:o/r", True),
+    ("octo/repo", False), ("./github.com/octo", False), ("https://gitlab.com/octo/repo", False),
+])
+def test_is_github_link(text, expected):
+    assert is_github_link(text) is expected
+
+
+def _fake_repo(monkeypatch, refs: set[str], pulls: dict[int, str] | None = None):
+    """A repository whose trees exist only for `refs`; its .github has one workflow."""
+    requested = []
+
+    def fake_get(url, token, accept="application/vnd.github+json"):
+        requested.append(url)
+        if url.endswith("/repos/octo/repo"):
+            return json.dumps({"default_branch": "main"}).encode()
+        if "/pulls/" in url:
+            return json.dumps({"head": {"sha": (pulls or {})[int(url.rsplit("/", 1)[1])]}}).encode()
+        if "/git/trees/" in url and "recursive" not in url:
+            ref = remote.unquote(url.split("/git/trees/", 1)[1])
+            if ref not in refs:
+                raise remote.NotFound(url)
+            return json.dumps({"tree": [{"path": ".github", "type": "tree", "sha": "gh"}]}).encode()
+        if url.endswith("/git/trees/gh?recursive=1"):
+            return json.dumps({"tree": [{"path": "workflows/ci.yml", "type": "blob"}]}).encode()
+        return WORKFLOW
+
+    monkeypatch.setattr(remote, "_get", fake_get)
+    return requested
+
+
+def test_tree_link_finds_a_ref_with_slashes(monkeypatch, tmp_path):
+    requested = _fake_repo(monkeypatch, {"release/1.x"})
+    fetched = fetch_repository("https://github.com/octo/repo/tree/release/1.x/docs", tmp_path)
+    assert fetched.ref == "release/1.x" and fetched.focus is None
+    assert sum("/git/trees/release" in url for url in requested) == 2  # `release`, then `release/1.x`
+
+
+def test_blob_link_focuses_on_the_file(monkeypatch, tmp_path):
+    _fake_repo(monkeypatch, {"main"})
+    fetched = fetch_repository("https://github.com/octo/repo/blob/main/.github/workflows/ci.yml", tmp_path)
+    assert (fetched.ref, fetched.focus) == ("main", ".github/workflows/ci.yml")
+
+
+def test_pull_request_link_scans_its_head_commit(monkeypatch, tmp_path):
+    _fake_repo(monkeypatch, {"c0ffee" * 6 + "abcd"}, pulls={42: "c0ffee" * 6 + "abcd"})
+    fetched = fetch_repository("https://github.com/octo/repo/pull/42", tmp_path)
+    assert fetched.pull == 42 and fetched.label.startswith("octo/repo pull request #42 (c0ffeec0ffee")
+
+
+def test_unknown_ref_says_so(monkeypatch, tmp_path):
+    _fake_repo(monkeypatch, {"main"})
+    with pytest.raises(RemoteError, match="no branch, tag or commit 'nope'"):
+        fetch_repository("https://github.com/octo/repo/tree/nope", tmp_path)

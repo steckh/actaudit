@@ -129,8 +129,9 @@ actaudit requires Python 3.10 or later. Its only dependency is `ruamel.yaml`.
 actaudit init                              # set up a repository: config file (+ CI workflow with --workflow)
 actaudit                                   # scan the current repository
 actaudit path/to/repo other/workflow.yml   # scan files or directories
-actaudit --repo owner/name                 # fetch a public repo's workflows (read-only) and scan them
-actaudit --repo owner/name@v2.1.0          # ...at a specific ref
+actaudit https://github.com/owner/name     # fetch a public repo's workflows (read-only) and scan them
+actaudit https://github.com/owner/name/pull/123   # ...as a pull request would change them
+actaudit --repo owner/name@v2.1.0          # ...at a branch, tag or commit
 
 actaudit -f sarif -o actaudit.sarif        # SARIF 2.1.0 for GitHub code scanning
 actaudit -f compact                        # one line per finding, path:line:col first
@@ -234,6 +235,11 @@ repos:
     hooks:
       - id: actaudit
 ```
+
+**GitHub links.** Paste any github.com link to a public repository, as a path or with `--repo`: the repository
+page, a branch or folder (`/tree/...`, also with `/` in the branch name), a tag (`/releases/tag/...`), a commit, a
+pull request (its head commit, from a fork too), or a clone URL (`git@github.com:owner/name.git`). A link to one
+workflow file (`/blob/.../ci.yml`) reports that file, after following flows from the rest of the repository.
 
 `--repo` calls the GitHub API without authentication, which allows 60 requests an hour. Set `GITHUB_TOKEN` for a
 higher limit. It lists only the repository root and `.github/`, so it takes three API calls even for very large

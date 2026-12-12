@@ -132,3 +132,48 @@ def test_explain_wraps_prose_but_not_code(capsys, monkeypatch):
     prose = out[out.index("\n\n"):out.index("References")].replace(code, "")  # the title and URLs can't wrap
     assert max(map(len, prose.splitlines())) <= 60
     assert "    TITLE: ${{ github.event.issue.title }}" in code
+
+
+def _fetch_into(dest, workflow, focus=None):
+    from actaudit.remote import FetchedRepository
+
+    def fake(spec, path, token=None):
+        target = path / ".github" / "workflows" / "wf.yml"
+        target.parent.mkdir(parents=True)
+        target.write_text(workflow)
+        other = path / ".github" / "workflows" / "other.yml"
+        other.write_text(workflow)
+        dest.append(spec)
+        return FetchedRepository("octo", "repo", "main", [".github/workflows/other.yml", ".github/workflows/wf.yml"],
+                                 focus=focus)
+    return fake
+
+
+def test_a_github_link_in_place_of_a_path(monkeypatch, capsys):
+    import textwrap
+    asked = []
+    monkeypatch.setattr(cli, "fetch_repository", _fetch_into(asked, textwrap.dedent(INJECTION)))
+    assert cli.main(["https://github.com/octo/repo", "-f", "compact"]) == cli.EXIT_FINDINGS
+    assert asked == ["https://github.com/octo/repo"]
+    assert "other.yml" in capsys.readouterr().out
+
+
+def test_a_link_to_one_workflow_reports_that_file(monkeypatch, capsys):
+    import textwrap
+    monkeypatch.setattr(cli, "fetch_repository",
+                        _fetch_into([], textwrap.dedent(INJECTION), focus=".github/workflows/wf.yml"))
+    cli.main(["https://github.com/octo/repo/blob/main/.github/workflows/wf.yml", "-f", "compact"])
+    captured = capsys.readouterr()
+    assert "wf.yml" in captured.out and "other.yml" not in captured.out
+    assert "Reporting .github/workflows/wf.yml only" in captured.err
+
+
+def test_owner_slash_repo_without_such_a_directory(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["octo/repo"]) == cli.EXIT_ERROR
+    assert "actaudit --repo octo/repo" in capsys.readouterr().err
+
+
+def test_link_and_paths_together_is_an_error(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["https://github.com/octo/repo", str(tmp_path)])

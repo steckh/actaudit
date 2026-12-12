@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from http.client import IncompleteRead
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from urllib.request import Request, urlopen
 
 from . import __version__
@@ -23,6 +23,12 @@ _SPEC = re.compile(
     r"(?:\.git)?(?:@(?P<ref>[^\s]+))?/?$"
 )
 _SKIP = {"node_modules", "vendor", "dist", "build"}
+# A link to a repository on github.com, as copied from a browser or a clone command.
+_URL = re.compile(
+    r"^(?:(?:https?://)?(?:www\.)?github\.com/|git@github\.com:|ssh://git@github\.com/)(?P<rest>[^\s]+)$",
+    re.IGNORECASE,
+)
+_MAX_REF_GUESSES = 6  # `/tree/a/b/c`: the ref is `a`, `a/b` or `a/b/c`; each guess costs one API call
 
 
 class RemoteError(Exception):
@@ -45,9 +51,55 @@ class FetchedRepository:
     files: list[str]
     truncated: bool = False
 
+    focus: str | None = None  # the file a `/blob/` link pointed at
+    pull: int | None = None
+
     @property
     def label(self) -> str:
+        if self.pull is not None:
+            return f"{self.owner}/{self.repo} pull request #{self.pull} ({self.ref[:12]})"
         return f"{self.owner}/{self.repo}@{self.ref}"
+
+
+@dataclass(frozen=True)
+class Target:
+    """What to fetch: a repository, and optionally where in it (from `OWNER/REPO@REF` or a github.com link)."""
+    owner: str
+    repo: str
+    refs: tuple[str, ...] = ()  # candidate refs, tried in order; none means the default branch
+    tail: tuple[str, ...] = ()  # `/tree/` or `/blob/` segments: a ref, possibly followed by a path
+    blob: bool = False
+    pull: int | None = None
+
+
+def is_github_link(text: str) -> bool:
+    return bool(_URL.match(text.strip()))
+
+
+def parse_target(spec: str) -> Target:
+    """`OWNER/REPO[@REF]`, or a github.com link to a repository, branch, tag, commit, file or pull request."""
+    text = spec.strip()
+    match = _URL.match(text)
+    if not match:
+        owner, repo, ref = parse_spec(text)
+        return Target(owner, repo, (ref,) if ref else ())
+    rest = re.split(r"[?#]", match.group("rest"), maxsplit=1)[0].strip("/")
+    parts = [unquote(part) for part in rest.split("/") if part]
+    if len(parts) < 2:
+        raise RemoteError(f"{spec!r} doesn't name a repository; expected https://github.com/OWNER/REPO")
+    owner, repo, _ = parse_spec(f"{parts[0]}/{parts[1].removesuffix('.git')}")
+    kind, more = (parts[2].lower(), parts[3:]) if len(parts) > 2 else ("", [])
+    if any(part in (".", "..") or "\\" in part for part in more):
+        raise RemoteError(f"unexpected path in {spec!r}")
+    if kind in ("tree", "blob") and more:
+        return Target(owner, repo, tail=tuple(more), blob=kind == "blob")
+    if kind == "commit" and more:
+        return Target(owner, repo, (more[0],))
+    if kind == "releases" and len(more) > 1 and more[0] == "tag":
+        return Target(owner, repo, ("/".join(more[1:]),))
+    if kind == "pull" and more and more[0].isdigit():
+        return Target(owner, repo, pull=int(more[0]))
+    return Target(owner, repo)  # the repository's front page, issues, actions, ...: its default branch
 
 
 def parse_spec(spec: str) -> tuple[str, str, str | None]:
@@ -97,10 +149,11 @@ def _get(url: str, token: str | None, accept: str = "application/vnd.github+json
 def fetch_repository(spec: str, dest: Path, token: str | None = None) -> FetchedRepository:
     """Download `.github/workflows/*`, composite actions under `.github/`, and a root `action.yml`.
 
-    Only the root directory and the `.github` subtree are listed, so this costs three small API calls
-    even for very large monorepos.
+    `spec` is `OWNER/REPO[@REF]` or a github.com link (see `parse_target`). Only the root directory and the
+    `.github` subtree are listed, so this costs three small API calls even for very large monorepos.
     """
-    owner, repo, ref = parse_spec(spec)
+    where = parse_target(spec)
+    owner, repo = where.owner, where.repo
     token = token or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     meta = json.loads(_get(f"{API}/repos/{owner}/{repo}", token))
     # A transferred or renamed repository answers under its new name (facebook/react -> react/react); its
@@ -108,9 +161,28 @@ def fetch_repository(spec: str, dest: Path, token: str | None = None) -> Fetched
     canonical = _SPEC.match(str(meta.get("full_name") or ""))
     if canonical:
         owner, repo = canonical.group("owner"), canonical.group("repo")
-    ref = ref or meta.get("default_branch") or "main"
     trees = f"{API}/repos/{owner}/{repo}/git/trees"
-    top = json.loads(_get(f"{trees}/{quote(ref, safe='')}", token))
+    focus = None
+    if where.pull is not None:
+        # the pull request's head commit, which the base repository keeps even when it comes from a fork
+        pull = json.loads(_get(f"{API}/repos/{owner}/{repo}/pulls/{where.pull}", token))
+        candidates = [str((pull.get("head") or {}).get("sha") or "")]
+    elif where.tail:
+        candidates = ["/".join(where.tail[:n]) for n in range(1, min(len(where.tail), _MAX_REF_GUESSES) + 1)]
+    else:
+        candidates = list(where.refs) or [str(meta.get("default_branch") or "main")]
+    top, ref = None, candidates[-1]
+    for index, candidate in enumerate(candidates):
+        try:
+            top = json.loads(_get(f"{trees}/{quote(candidate, safe='')}", token))
+        except NotFound:
+            if index == len(candidates) - 1:
+                raise NotFound(f"{owner}/{repo} has no branch, tag or commit {candidate!r}") from None
+            continue
+        ref = candidate
+        if where.blob:
+            focus = "/".join(where.tail[index + 1:]) or None
+        break
     candidates = [e["path"] for e in top.get("tree", []) if e.get("type") == "blob"]
     truncated = bool(top.get("truncated"))
     github = next((e for e in top.get("tree", []) if e.get("type") == "tree" and e.get("path") == ".github"), None)
@@ -130,4 +202,4 @@ def fetch_repository(spec: str, dest: Path, token: str | None = None) -> Fetched
         data = _get(f"{RAW}/{owner}/{repo}/{quote(ref)}/{quote(path)}", token, accept="*/*")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
-    return FetchedRepository(owner, repo, ref, paths, truncated)
+    return FetchedRepository(owner, repo, ref, paths, truncated, focus=focus, pull=where.pull)

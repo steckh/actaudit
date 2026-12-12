@@ -57,6 +57,9 @@ and the project uses [semantic versioning](https://semver.org/).
   applies, a baseline for repositories with many findings); `-f compact` prints one `path:line:col` line per
   finding; `actaudit explain` wraps to the terminal; a mistyped command (`actaudit scna`) suggests the right one
   instead of scanning a path that doesn't exist; a file that isn't a workflow or action says so.
+* **GitHub links**: `actaudit https://github.com/owner/name` scans a public repository, and links to a branch,
+  tag, commit, pull request, workflow file or clone URL work too, as a path or with `--repo`. A link to one
+  file reports only that file. `actaudit owner/name` with no such directory suggests `--repo`.
 * `uses: $/path` (self-repository actions, July 2026) is understood: it loads the action from the workflow's own
   commit, so it doesn't run pull request code by itself; AA002 suggests it in place of `./path` after a checkout.
 * Large repositories are parsed in parallel (`ACTAUDIT_SERIAL=1` turns that off), and expression scanning and the
