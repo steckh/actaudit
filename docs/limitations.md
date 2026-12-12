@@ -38,6 +38,27 @@ things it can't see or decides conservatively. Knowing them is part of using the
 * **Cache poisoning** (AA014) is reported for release jobs that restore caches; whether another default-branch
   workflow can actually be exploited is checked only within the scanned files.
 
+## Code scanning
+
+* **Python** calls are followed within a file and across the repository's modules, through `import` and
+  `from ... import` (relative ones included), to functions and to class methods called on the class. Calls
+  through an instance (`dao = UserDAO(); dao.create(...)`), through a name two modules share, or more than five
+  modules deep are not followed. A value that leaves through an attribute (`self.x`) or a container shared
+  between functions is treated as unknown (rated low), not as tainted. Branches merge pessimistically, so a
+  variable reassigned to a constant on one path stays tainted.
+* **Parameters** count as attacker input only for web framework routes (recognised by their decorators) and
+  when a caller actaudit can follow passes tainted data; library functions called from elsewhere are rated low.
+* **Command-line input** (arguments, stdin, `input()`) is rated low: whoever runs a tool can usually run
+  commands already. It matters when something less trusted runs the tool, which actaudit sees only for
+  workflows (then it is critical).
+  Environment variables are treated as configuration unless a workflow fills them with an outsider's input.
+* **Other languages** (JavaScript, Go, Java, Ruby, ...) are checked for secrets only.
+* **Secrets** are found by format and by the setting's name; a credential with no recognisable format, stored
+  under an unremarkable name, is missed. Values that look like placeholders (`changeme`, `your-token`, runs
+  such as `abcd` or `1234`) are skipped.
+* **Scripts run by workflows** are recognised in common forms (`python x.py`, `bash x.sh`, `./x.sh`); scripts
+  started through `make`, package-manager scripts or other tools are not followed.
+
 ## Scope limits of the fixer
 
 `actaudit fix` only rewrites template injections in `run:` scripts whose shell it can determine (bash, sh, pwsh),

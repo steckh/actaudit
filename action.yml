@@ -22,7 +22,7 @@ inputs:
     description: Fail the step if a finding is at least this severe, or `none`
     default: high
   args:
-    description: Extra arguments, e.g. `--ignore AA005 --trust-owner my-org`
+    description: Extra arguments, e.g. `--ignore AA005 --trust-owner my-org`, or `--scope workflows` to skip code scanning
     default: ""
   annotations:
     description: Also annotate findings on the changed lines of pull requests (`true` or `false`)

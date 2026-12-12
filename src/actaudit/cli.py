@@ -157,6 +157,9 @@ def _add_scan_options(scan_cmd: argparse.ArgumentParser, *, formats: tuple[str, 
                           help="exit with status 1 if a finding is at least LEVEL, or 'none' (default: high)")
     scan_cmd.add_argument("--ignore", action="append", default=[], metavar="RULE",
                           help="skip a rule by id or name; repeat or separate with commas")
+    scan_cmd.add_argument("--scope", choices=("all", "workflows", "code"), default=None,
+                          help="what to check: all (default), workflows (GitHub Actions only) or code (every other "
+                               "file: secrets, Python, shell, Dockerfiles)")
     scan_cmd.add_argument("--exclude", action="append", default=[], metavar="GLOB",
                           help="skip files whose path matches GLOB; repeatable")
     scan_cmd.add_argument("--trust-owner", action="append", default=[], metavar="OWNER",
@@ -298,14 +301,16 @@ def _run_scan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             token=os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"),
             verify_pins=args.verify_pins,
         )
-    settings = dict(min_severity=args.min_severity, ignore=ignore, excludes=[*args.exclude, *config.excludes],
-                    options=options, baseline=baseline, include_baselined=args.include_baselined,
-                    dependencies=dependencies, suppressions=config.suppressions)
+    scope = args.scope or config.scope or "all"
+    settings = dict(scope=scope, min_severity=args.min_severity, ignore=ignore,
+                    excludes=[*args.exclude, *config.excludes], options=options, baseline=baseline,
+                    include_baselined=args.include_baselined, dependencies=dependencies,
+                    suppressions=config.suppressions)
 
     if args.repo:
         with tempfile.TemporaryDirectory(prefix="actaudit-") as tmp:
             try:
-                fetched = fetch_repository(args.repo, Path(tmp))
+                fetched = fetch_repository(args.repo, Path(tmp), code=scope != "workflows")
             except RemoteError as exc:
                 print(f"actaudit: {exc}", file=sys.stderr)
                 return EXIT_ERROR
@@ -322,14 +327,14 @@ def _run_scan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                     print(f"Reporting {fetched.focus} only (the other files were analysed for flows into it)",
                           file=sys.stderr)
                 else:
-                    print(f"actaudit: {fetched.focus} isn't a workflow or action file; showing the whole "
-                          "repository", file=sys.stderr)
+                    kind = "a workflow or action file" if scope == "workflows" else "a file actaudit checks"
+                    print(f"actaudit: {fetched.focus} isn't {kind}; showing the whole repository", file=sys.stderr)
     else:
         result = scan([Path(p) for p in (args.paths or ["."])], **settings)
         target = ", ".join(_label(Path(p)) for p in args.paths or ["."])
 
     score = None
-    if args.score and result.files:  # nothing scanned is not a perfect score
+    if args.score and result.scanned:  # nothing scanned is not a perfect score
         score = compute_score([*result.findings, *result.baselined], args.score_weights)
     if args.format == "json":
         report = render_json(result, score=score)
@@ -358,7 +363,7 @@ def _run_scan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     else:
         sys.stdout.write(report)
 
-    if not result.files and result.errors:
+    if not result.scanned and result.errors:
         return EXIT_ERROR
     gating = result.baseline.worse if result.baseline is not None else result.findings
     if args.fail_on is not None and any(f.severity >= args.fail_on for f in gating):

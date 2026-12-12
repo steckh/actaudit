@@ -9,8 +9,9 @@
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-**actaudit is a static security auditor for GitHub Actions. It finds the workflow bugs attackers actually
-exploit and rates how exploitable each one is.**
+**actaudit is a static security auditor for GitHub Actions and the code around them. It finds the workflow
+bugs attackers actually exploit, plus injection bugs and leaked secrets in your Python, shell and Dockerfiles,
+and rates how exploitable each one is.**
 
 GitHub Actions workflows run with your repository's secrets and a token that can push code. A single
 `${{ github.event.issue.title }}` in a `run:` script, or a `pull_request_target` workflow that checks out a
@@ -24,6 +25,12 @@ attacker-controlled data flows: through `env:`, `$GITHUB_ENV`, step outputs, job
 into and back out of reusable workflows and composite actions, local or (optionally) third-party. Each finding
 says **who can trigger it**, how sure actaudit is, the full path from source to sink, what the attacker gains, and
 how to fix it. `actaudit fix` can apply the fix for you.
+
+It reads the rest of the repository too. It finds credentials committed in any file. In Python, a taint
+analysis follows request data, arguments and input into shells, `eval`, SQL queries, templates and `pickle`.
+Shell scripts are checked for `eval` and `curl | sh`, and Dockerfiles for root users and baked-in secrets.
+Because it knows your workflows, it also follows an issue title or a branch name from a workflow's `env:`
+*into the script the step runs*. A general-purpose code scanner can't see that hand-off.
 
 ```text
 $ actaudit lab/vulnerable-repo/.github/workflows/pr-preview.yml
@@ -79,6 +86,24 @@ Found 2 issues (2 critical) in 1 of 1 file.
 | [AA014](docs/rules.md#aa014-cache-poisoning) | `cache-poisoning` | Release and publishing jobs that restore caches other default-branch workflows can poison; raised to high when an entry point exists |
 | [AA015](docs/rules.md#aa015-remote-script-execution) | `remote-script-execution` | `curl ... \| sh`, `bash <(curl ...)` and similar downloads run without verification |
 
+**In the rest of the repository** (on by default; `--scope workflows` turns it off):
+
+| ID | Rule | Finds |
+|----|------|-------|
+| [AA101](docs/rules.md#aa101-secret-in-code) | `secret-in-code` | Tokens (GitHub, AWS, Stripe, Google, GitLab, Slack, OpenAI, Anthropic and more), private keys, passwords in URLs, secret-named settings and committed `.env` files, in any file |
+| [AA110](docs/rules.md#aa110-python-command-injection) | `python-command-injection` | Data reaching `os.system`, `subprocess(..., shell=True)` or `sh -c` in Python |
+| [AA111](docs/rules.md#aa111-python-code-injection) | `python-code-injection` | Data reaching `eval`, `exec` or a server-side template's source |
+| [AA112](docs/rules.md#aa112-python-sql-injection) | `python-sql-injection` | SQL built by string formatting and passed to `execute`, `raw`, `read_sql`, `text()` and similar |
+| [AA113](docs/rules.md#aa113-python-unsafe-deserialization) | `python-unsafe-deserialization` | `pickle`, `marshal`, `dill`, `torch.load`, `numpy` pickles and unsafe `yaml.load` |
+| [AA114](docs/rules.md#aa114-python-tls-verification-off) | `python-tls-verification-off` | `verify=False` and unverified SSL contexts |
+| [AA120](docs/rules.md#aa120-shell-remote-script) | `shell-remote-script` | `curl ... \| sh` in shell scripts |
+| [AA121](docs/rules.md#aa121-shell-eval-injection) | `shell-eval-injection` | `eval`, `sh -c` and `bash -c` on text containing variables |
+| [AA122](docs/rules.md#aa122-shell-insecure-download) | `shell-insecure-download` | `curl -k`, `wget --no-check-certificate`, `http.sslVerify=false` |
+| [AA130](docs/rules.md#aa130-dockerfile-runs-as-root) | `dockerfile-runs-as-root` | Images whose final stage runs as root |
+| [AA131](docs/rules.md#aa131-dockerfile-remote-script) | `dockerfile-remote-script` | `RUN curl ... \| sh` and `ADD <url>` without `--checksum` |
+| [AA132](docs/rules.md#aa132-dockerfile-unpinned-image) | `dockerfile-unpinned-image` | `FROM` images with no tag or `:latest` |
+| [AA133](docs/rules.md#aa133-dockerfile-secret-in-build) | `dockerfile-secret-in-build` | Secrets in `ENV`/`ARG`, secret build arguments and credential files copied into images |
+
 [docs/rules.md](docs/rules.md) documents every rule, with the attack and the fix. You can also run `actaudit explain AA002`.
 
 ## How it works
@@ -114,6 +139,18 @@ flowchart LR
   low when no trigger fills it in at all. Severity depends on who can reach the code, not only on the pattern.
 * **Precise locations.** Each finding points at the exact line and column of the expression, even inside
   multi-line scripts, so it shows up as an inline annotation in GitHub code scanning.
+* **Code, with the same model.** Python files are parsed with Python's own `ast`. The analysis follows values
+  through assignments, branches, f-strings, `%`, `.format()`, `+`, and calls and returns of functions, also
+  across modules: a view that hands `request.form["name"]` to a data layer in another package is reported at
+  the query, with the path through both files. Sanitisers such as `shlex.quote` and `int()` clear values.
+  Severity follows who controls the data:
+  - a web request (Flask, Django, FastAPI, Starlette, aiohttp, Tornado route parameters and request objects) or a
+    workflow's untrusted input is critical;
+  - command-line arguments, stdin and values it can't trace are low.
+* **From workflows into scripts.** When a step runs `python scripts/x.py`, `./scripts/x.sh` or `bash x.sh`,
+  the environment variables and arguments it passes carry their workflow taint into the script. An issue
+  title read with `os.environ["TITLE"]` and passed to `subprocess.run(..., shell=True)` is reported in the
+  script as critical, with the path back to the workflow.
 
 ## Install
 
@@ -132,6 +169,8 @@ actaudit path/to/repo other/workflow.yml   # scan files or directories
 actaudit https://github.com/owner/name     # fetch a public repo's workflows (read-only) and scan them
 actaudit https://github.com/owner/name/pull/123   # ...as a pull request would change them
 actaudit --repo owner/name@v2.1.0          # ...at a branch, tag or commit
+actaudit --scope workflows                 # GitHub Actions only (the default, all, also checks the code)
+actaudit --scope code                      # only the code: secrets, Python, shell, Dockerfiles
 
 actaudit -f sarif -o actaudit.sarif        # SARIF 2.1.0 for GitHub code scanning
 actaudit -f compact                        # one line per finding, path:line:col first
@@ -375,6 +414,9 @@ actaudit is a static analyzer, so it reasons about what a workflow *could* do:
 * Without `--resolve-remote`, third-party actions are opaque apart from a built-in list; even with it, JavaScript
   and Docker actions are black boxes.
 * It matches shell scripts with heuristics, not a full shell parser, so it can miss unusual `$GITHUB_OUTPUT` writes.
+* The Python analysis follows calls to functions and class methods it can resolve through imports, not calls
+  through instances (`dao = UserDAO(); dao.create(...)`) or dynamic dispatch, and treats parameters as untrusted
+  only when it can see the caller or a web framework route. Other languages are checked for secrets only.
 
 [docs/limitations.md](docs/limitations.md) has the full list.
 
@@ -386,6 +428,8 @@ actaudit is a static analyzer, so it reasons about what a workflow *could* do:
 - [x] HTML report, baselines, score
 - [x] A config file for per-repository trusted owners, ignores and score weights
 - [x] GitHub annotations and a pre-commit hook
+- [x] Code scanning: secrets in any file; Python, shell and Dockerfile rules; workflow inputs followed into scripts
+- [ ] JavaScript/TypeScript and Go analyzers; Python calls through instances
 - [ ] Publish to PyPI
 - [ ] Fixes for more rules (permissions blocks, pinning) as reviewable suggestions
 

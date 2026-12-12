@@ -5,7 +5,7 @@ import json
 from actaudit import cli
 from actaudit.models import Severity
 from actaudit.reporting import render_rules_markdown
-from actaudit.rules import RULES
+from actaudit.rules import ALL_RULES, RULES
 
 from .conftest import REPO_ROOT
 
@@ -76,7 +76,7 @@ def test_sarif_structure(repo, tmp_path, capsys):
     assert sarif["version"] == "2.1.0"
     run = sarif["runs"][0]
     rules = run["tool"]["driver"]["rules"]
-    assert [r["id"] for r in rules] == [r.info.id for r in RULES]
+    assert [r["id"] for r in rules] == [r.info.id for r in ALL_RULES]
     for result in run["results"]:
         assert rules[result["ruleIndex"]]["id"] == result["ruleId"]
         location = result["locations"][0]["physicalLocation"]

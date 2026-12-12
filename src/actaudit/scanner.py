@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 from collections.abc import Iterable
@@ -27,13 +28,16 @@ SKIP_DIRS = frozenset({
     ".ruff_cache", "site-packages", "dist", "build", ".next", "vendor",
 })
 _REMOTE_URL = re.compile(r"url\s*=\s*\S*github\.com[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?\s*$", re.MULTILINE)
-_SUPPRESS = re.compile(r"#\s*actaudit:\s*ignore(?:\[([^\]]*)\])?", re.IGNORECASE)
+_SUPPRESS = re.compile(r"(?:#|//|--|/\*|<!--|;|\*|')\s*actaudit:\s*ignore(?:\[([^\]]*)\])?", re.IGNORECASE)
+_COMMENT_START = ("#", "//", "--", "/*", "<!--", ";", "*", "'", "REM ")
+SCOPES = ("all", "workflows", "code")
 
 
 @dataclass
 class ScanResult:
     findings: list[Finding] = field(default_factory=list)
     files: list[str] = field(default_factory=list)  # display paths of analyzed workflow/action files
+    code_files: list[str] = field(default_factory=list)  # display paths of other files checked by the code rules
     errors: list[str] = field(default_factory=list)
     suppressed: int = 0
     baseline: BaselineDiff | None = None  # set when compared with --baseline
@@ -42,6 +46,23 @@ class ScanResult:
     notes: list[str] = field(default_factory=list)  # warnings from resolving third-party dependencies
     documents: list[Document] = field(default_factory=list, repr=False)
     analyses: list = field(default_factory=list, repr=False)  # Analysis objects, for posture reporting
+    languages: dict[str, int] = field(default_factory=dict)  # code files checked, by language
+
+    @property
+    def scanned(self) -> int:
+        """How many files were checked, workflows and code together."""
+        return len(self.files) + len(self.code_files)
+
+
+@dataclass
+class _CodeLines:
+    """Enough of a code file for inline suppressions: the lines that mention `actaudit:`."""
+
+    path: Path
+    markers: dict[int, str]
+
+    def line(self, number: int) -> str:
+        return self.markers.get(number, "")
 
 
 def discover(target: Path) -> list[Path]:
@@ -73,12 +94,17 @@ def git_repository(root: Path) -> str | None:
     return f"{match.group(1)}/{match.group(2)}" if match else None
 
 
+@functools.lru_cache(maxsize=64)
+def _resolved(path: Path) -> Path:
+    return path.resolve()
+
+
 def _display(path: Path, base: Path | None) -> str:
     for anchor in (base, Path.cwd()):
         if anchor is None:
             continue
         try:
-            return path.relative_to(anchor.resolve()).as_posix()
+            return path.relative_to(_resolved(anchor)).as_posix()
         except ValueError:
             continue
     return path.as_posix()
@@ -89,12 +115,12 @@ def _looks_relevant(path: Path) -> bool:
     return path.name.lower() in ACTION_FILENAMES or (len(parts) >= 2 and parts[-2:-1] == ["workflows"])
 
 
-def _suppressed(doc: Document, finding: Finding) -> bool:
+def _suppressed(doc: Document | _CodeLines, finding: Finding) -> bool:
     line = finding.location.line
     for number, own_line in ((line, True), (line - 1, False)):
         text = doc.line(number)
         match = _SUPPRESS.search(text)
-        if not match or (not own_line and not text.strip().startswith("#")):
+        if not match or (not own_line and not text.strip().startswith(_COMMENT_START)):
             continue
         if match.group(1) is None:
             return True
@@ -287,23 +313,34 @@ def scan(targets: Iterable[Path | str], *, min_severity: Severity = Severity.LOW
          excludes: Iterable[str] = (), options: Options | None = None,
          display_base: Path | None = None, repository: str | None = None,
          baseline: list[BaselineEntry] | None = None, include_baselined: bool = False,
-         dependencies: DependencyResolver | None = None, suppressions: Iterable[Suppression] = ()) -> ScanResult:
+         dependencies: DependencyResolver | None = None, suppressions: Iterable[Suppression] = (),
+         scope: str = "workflows") -> ScanResult:
     """Scan files; with `dependencies`, third-party actions and reusable workflows they use are fetched too.
 
-    `suppressions` (from a config file) hide a rule's findings in some files; they count as suppressed.
+    `scope` is `workflows` (GitHub Actions workflows and actions), `code` (every other file: secrets, Python,
+    shell, Dockerfiles) or `all`. `suppressions` (from a config file) hide a rule's findings in some files; they
+    count as suppressed.
     """
+    if scope not in SCOPES:
+        raise ValueError(f"scope must be one of {', '.join(SCOPES)}")
     suppressions = list(suppressions)
+    excludes = list(excludes)
+    targets = [Path(t) for t in targets]
 
     def suppressed(finding: Finding) -> bool:
-        doc = by_display.get(finding.location.path)
+        doc = by_display.get(finding.location.path) or code_lines.get(finding.location.path)
         if doc is not None and _suppressed(doc, finding):
             return True
         path = doc.path if doc is not None else None
         return any(s.matches(finding.rule_id, path, finding.location.path) for s in suppressions)
 
     ignored = {rule_id.upper() for rule_id in ignore}
-    documents, errors = load_documents([Path(t) for t in targets], excludes=excludes, display_base=display_base,
-                                       repository=repository)
+    code_lines: dict[str, _CodeLines] = {}
+    if scope == "code":
+        documents, errors = [], []
+    else:
+        documents, errors = load_documents(targets, excludes=excludes, display_base=display_base,
+                                           repository=repository)
     by_display = {doc.display: doc for doc in documents}
     extra: list[Document] = []
     if dependencies is not None:
@@ -331,6 +368,23 @@ def scan(targets: Iterable[Path | str], *, min_severity: Severity = Severity.LOW
                         analyses=[a for a in analyses.values() if a.doc.path in own])
     if dependencies is not None:
         result.notes = list(dependencies.notes)
+    if scope != "workflows":
+        from .code import scan_code
+        from .handoff import script_contexts
+
+        contexts = script_contexts(result.analyses) if result.analyses else {}
+        skip = [doc.path for doc in documents]
+        if scope == "code":  # workflows have their own rules, even when they aren't being checked
+            skip = [file for target in targets if target.exists() for file in discover(target)
+                    if _looks_relevant(file.resolve())]
+        code = scan_code(targets, display=_display, display_base=display_base, excludes=excludes, skip=skip,
+                         contexts=contexts, ignored=ignored)
+        findings += code.findings
+        result.code_files = code.files
+        result.languages = dict(code.languages)
+        result.errors += code.errors
+        result.notes += code.notes
+        code_lines = {shown: _CodeLines(code.paths[shown], markers) for shown, markers in code.markers.items()}
     unsuppressed = [f for f in findings if not suppressed(f)]
     findings = [_correlate(f, unsuppressed) for f in findings]
     for finding in _dedupe(findings):

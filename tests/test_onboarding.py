@@ -108,11 +108,17 @@ def test_no_hints_in_files_or_machine_formats(repo, capsys, tmp_path):
 
 
 def test_nothing_found_explains_where_it_looked(tmp_path, capsys):
-    (tmp_path / "notes.yml").write_text("a: 1\n")
+    (tmp_path / "logo.png").write_bytes(b"\x89PNG\r\n")
     cli.main([str(tmp_path)])
     out = capsys.readouterr().out
-    assert "No workflow or composite action files found." in out
+    assert "No files to check found." in out
     assert re.search(r"looks for workflows in \.github/workflows/", out)
+
+
+def test_workflows_scope_still_says_when_there_are_none(tmp_path, capsys):
+    (tmp_path / "app.py").write_text("print('hi')\n")
+    cli.main([str(tmp_path), "--scope", "workflows"])
+    assert "No files to check found." in capsys.readouterr().out
 
 
 def test_compact_format(repo, capsys):
@@ -137,7 +143,7 @@ def test_explain_wraps_prose_but_not_code(capsys, monkeypatch):
 def _fetch_into(dest, workflow, focus=None):
     from actaudit.remote import FetchedRepository
 
-    def fake(spec, path, token=None):
+    def fake(spec, path, token=None, **_):
         target = path / ".github" / "workflows" / "wf.yml"
         target.parent.mkdir(parents=True)
         target.write_text(workflow)

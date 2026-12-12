@@ -43,6 +43,13 @@ flowchart LR
 | `benchmark.py` | Scores the analyzer against the annotated fixture corpus in `tests/fixtures/`. |
 | `banner.py` | `actaudit banner`: the eye as terminal pixel art (24-bit colour, two pixels per cell), an ASCII fallback, and the animated SVG at the top of the README. |
 | `config.py` | Finds and validates `.github/actaudit.yml`, and turns it into scan settings and per-file suppressions. |
+| `code/sources.py` | Code scanning: finds source files (skipping vendored, generated, binary and oversized ones), tells their language by extension or shebang, and `SourceFile`, which quotes lines with secrets masked like `Document` does. |
+| `code/secrets.py` | AA101: token formats (the workflow ones plus Stripe, Google, GitLab, OpenAI, Anthropic, Slack and Discord webhooks, and more), private-key blocks, passwords in URLs, and literal values of secret-named settings in any syntax, with placeholder filtering. |
+| `code/python.py` | A taint analysis over Python's `ast`: per-function scopes with pessimistic merges at branches, sources (request objects and route parameters, `sys.argv`, `input()`, stdin, workflow-tainted environment variables), sanitisers, sinks, and per-function summaries so calls and returns within the file are followed. |
+| `code/shell.py`, `code/dockerfile.py` | Shell scripts (comments, single quotes and heredocs blanked, continuations joined) and Dockerfiles (instructions with continuations and the escape directive, stages, inherited `USER`, `ARG` defaults in `FROM`). |
+| `code/crossfile.py` | Follows Python calls across files: each file's analysis exports which parameters of its functions reach which sinks (also through helpers in that file), and which calls into other modules pass tainted data on. The parent process indexes modules by their import names and links the exports, reporting a flow that crosses files at the sink with the path through each file. |
+| `code/rules.py`, `code/__init__.py` | The AA1xx rules, which turn analyzer hits into findings rated by who controls the data, and the scan driver, which checks files in worker processes and returns findings and suppression markers. |
+| `handoff.py` | From workflows into scripts: for each `run:` step that runs a script in the repository, which environment variables and arguments carry an outsider's input, so the code rules treat them as sources. |
 
 ## The analysis
 

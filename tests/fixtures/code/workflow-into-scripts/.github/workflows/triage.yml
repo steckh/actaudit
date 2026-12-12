@@ -1,0 +1,25 @@
+# rules: AA001
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+permissions:
+  issues: write
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Label the issue
+        env:
+          TITLE: ${{ github.event.issue.title }}
+          REPO: ${{ github.repository }}
+        run: |
+          python scripts/label.py
+          ./scripts/notify.sh "$TITLE"
+          bash scripts/summary.sh
+      - name: Branch
+        env:
+          HEAD: ${{ github.head_ref }}
+        working-directory: scripts
+        run: python3 -u branch.py "$HEAD"

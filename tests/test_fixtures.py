@@ -14,7 +14,7 @@ CASES = fixture_cases(FIXTURES)
 
 def test_fixture_corpus_is_present():
     categories = {case.parent.name for case in CASES}
-    assert categories == {"vulnerable", "safe", "edge-cases"}
+    assert categories == {"vulnerable", "safe", "edge-cases", "code"}
     assert len(CASES) >= 60
 
 

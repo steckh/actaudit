@@ -33,7 +33,7 @@ from .rules import find_rule
 from .score import parse_weights
 
 CONFIG_FILES = (".github/actaudit.yml", ".github/actaudit.yaml", ".actaudit.yml", ".actaudit.yaml")
-_KEYS = {"min-severity", "fail-on", "exclude", "trust-owners", "ignore", "score-weights"}
+_KEYS = {"min-severity", "fail-on", "exclude", "trust-owners", "ignore", "score-weights", "scope"}
 _IGNORE_KEYS = {"rule", "paths", "reason"}
 
 
@@ -72,6 +72,7 @@ class Config:
     ignored_rules: set[str] = field(default_factory=set)  # everywhere
     suppressions: list[Suppression] = field(default_factory=list)  # only in some files
     score_weights: dict[Severity, float] | None = None
+    scope: str | None = None  # all, workflows or code
 
 
 def find_config(starts: list[Path]) -> Path | None:
@@ -147,6 +148,11 @@ def load_config(path: Path) -> Config:
             value = data["fail-on"]
             config.fail_on_set = True
             config.fail_on = None if str(value).strip().lower() == "none" else _severity(value, "fail-on")
+        if "scope" in data:
+            scope = str(data["scope"]).strip().lower()
+            if scope not in ("all", "workflows", "code"):
+                raise ConfigError("`scope` must be all, workflows or code")
+            config.scope = scope
         if "exclude" in data:
             config.excludes = [_display_glob(p, root) for p in _strings(data["exclude"], "exclude")]
         if "score-weights" in data:

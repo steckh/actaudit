@@ -14,7 +14,7 @@ from ..expressions import find_expressions
 from ..guards import OUTSIDER_EVENTS, SAME_REPO, gate
 from ..impact import cache_writable, job_impact
 from ..models import Category, Confidence, Finding, Location, Severity
-from ..taint import FORK_RESTRICTED, Exposure, Taint, Trust, describe, flow_confidence, flow_path, rank
+from ..taint import FORK_RESTRICTED, Exposure, Taint, Trust, describe, exposure_order, flow_confidence, flow_path, rank
 from ..workflow import Job, Step
 from ..yamlio import Document
 
@@ -106,7 +106,7 @@ class Rule:
                     exposure.severity.lowered(),
                     f"{exposure.reason}, but only after a maintainer lets the run through ({found.reason})",
                     exposure.taint))
-        return sorted(adjusted, key=lambda e: (-int(e.severity), e.taint.flow))
+        return sorted(adjusted, key=exposure_order)
 
     def taint_finding(self, analysis: Analysis, position: tuple[int, int], exposures: list[Exposure],
                       message: str, sink: str, job: Job | None, details: Iterable[str] = ()) -> Finding:

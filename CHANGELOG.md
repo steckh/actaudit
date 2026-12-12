@@ -3,6 +3,43 @@
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+* **Code scanning.** actaudit now checks the rest of the repository too, with analyzers of its own and no new
+  dependencies. `--scope` (or `scope:` in the config file) picks `all` (the default), `workflows` or `code`.
+  * AA101 `secret-in-code`: credentials committed in any file, including token formats (Stripe, Google,
+    GitLab, OpenAI, Anthropic, Slack and Discord webhooks and more), private keys, passwords in URLs,
+    secret-named settings and committed `.env` files. Placeholders and templates are ignored, and tests and
+    examples are rated low.
+  * Python taint analysis over `ast`: AA110 command injection, AA111 code and template injection, AA112 SQL
+    injection, AA113 unsafe deserialization, AA114 TLS verification off. It understands Flask, Django,
+    FastAPI and other route parameters and request objects, follows calls and returns within a file and
+    across the repository's modules (a view in one package calling a data layer in another), and rates by
+    who controls the data.
+  * Shell scripts: AA120 `curl | sh`, AA121 `eval`/`sh -c` on variables, AA122 TLS checks turned off.
+  * Dockerfiles: AA130 root user, AA131 unverified downloads, AA132 unpinned base images, AA133 secrets
+    baked into images.
+* **Workflow input followed into scripts.** When a step runs `python scripts/x.py` or `./scripts/x.sh`, the
+  environment variables and arguments carrying an outsider's input (an issue title, a branch name) are
+  sources inside that script. A sink they reach is reported in the script as critical, with the path back
+  to the workflow.
+* GitHub links and `--repo` fetch the whole repository (one archive download, size-capped) when code is in
+  scope.
+* Inline suppressions work in any comment style: `# actaudit: ignore[AA101]`, `// ...`, `-- ...`, `<!-- ... -->`.
+* The benchmark covers the code rules, with annotated Python, shell, Dockerfile, secrets and workflow-to-script
+  fixtures.
+
+### Changed
+
+* The summary counts workflow and other files separately, and an empty scan says "No files to check found."
+
+### Fixed
+
+* Reports no longer depend on Python's hash seed: when two sources of a value were equally severe, which one
+  a finding described could change from one run to the next.
+
 ## [0.2.0] - 2026-12-05
 
 ### Added

@@ -165,7 +165,7 @@ def _header(result: ScanResult, target: str, generated: datetime, score: Score |
     nav = "".join(f'<a href="#{anchor}">{label}</a>' for anchor, label in sections)
     return (
         f'<header class="top"><div><p class="eyebrow">actaudit security report</p><h1>{_e(target)}</h1>'
-        f'<p class="meta">{_plural(len(result.files), "file")} scanned &middot; '
+        f'<p class="meta">{_plural(result.scanned, "file")} scanned &middot; '
         f'{_e(generated.strftime("%Y-%m-%d %H:%M UTC"))} &middot; actaudit {_e(__version__)}</p></div>'
         f'{grade}</header><nav class="toc">{nav}</nav>'
     )

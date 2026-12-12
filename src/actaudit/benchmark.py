@@ -27,13 +27,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .models import Finding, Severity
-from .rules import RULES
+from .rules import ALL_RULES
 from .scanner import scan
 
 _EXPECT = re.compile(r"(?:#|//)\s*expect:\s*([A-Za-z0-9/,\s-]+?)\s*$")
 _EXPECT_LINE = re.compile(r"(?:#|//)\s*expect-line:\s*(\d+)\s+([A-Za-z0-9/,\s-]+?)\s*$")
 _RULES = re.compile(r"^\s*#\s*rules:\s*(.+?)\s*$")
-_ALL_RULES = frozenset(rule.info.id for rule in RULES if not rule.info.requires)  # offline rules
+_ALL_RULES = frozenset(rule.info.id for rule in ALL_RULES if not rule.info.requires)  # offline rules
 START_MARKER = "<!-- benchmark:start -->"
 END_MARKER = "<!-- benchmark:end -->"
 
@@ -79,7 +79,7 @@ class CaseResult:
 
 def _rule_id(token: str) -> str:
     token = token.strip()
-    for rule in RULES:
+    for rule in ALL_RULES:
         if token.upper() == rule.info.id or token.lower() == rule.info.name:
             return rule.info.id
     raise ValueError(f"unknown rule {token!r} in fixture annotation")
@@ -118,10 +118,10 @@ def fixture_cases(root: Path) -> list[Path]:
 
 def run_case(case: Path) -> CaseResult:
     base = case if case.is_dir() else case.parent
-    result = scan([case], display_base=base, min_severity=Severity.INFO)
+    result = scan([case], display_base=base, min_severity=Severity.INFO, scope="all")
     if result.errors:
         raise RuntimeError(f"{case}: scan errors: {result.errors}")
-    files = [parse_fixture(base / name, name) for name in result.files]
+    files = [parse_fixture(base / name, name) for name in [*result.files, *result.code_files]]
     outcome = CaseResult(case.relative_to(case.parent.parent).as_posix(), files)
     scope = {spec.path: spec.rules for spec in files}
 
@@ -194,7 +194,7 @@ def _pct(value: float | None) -> str:
 
 def render_markdown(results: list[CaseResult]) -> str:
     table = score(results)
-    names = {rule.info.id: rule.info.name for rule in RULES}
+    names = {rule.info.id: rule.info.name for rule in ALL_RULES}
     categories = Counter(r.name.split("/")[0] for r in results)
     lines = [
         "| Rule | True pos. | False pos. | False neg. | True neg. | Wrong severity | Precision | Recall |",

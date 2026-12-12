@@ -228,12 +228,22 @@ def assess(taint: Taint, triggers: frozenset[str] | None) -> Exposure:
 def rank(taints: Iterable[Taint], triggers: frozenset[str] | None) -> list[Exposure]:
     """Exposures from most to least severe, one per distinct source/flow."""
     seen: dict[tuple[str, str], Exposure] = {}
-    for taint in taints:
+    for taint in sorted(taints, key=_stable):  # sets of taints iterate in a different order on every run
         exposure = assess(taint, triggers)
         key = (taint.source, taint.flow)
         if key not in seen or exposure.severity > seen[key].severity:
             seen[key] = exposure
-    return sorted(seen.values(), key=lambda e: (-int(e.severity), e.taint.flow))
+    return sorted(seen.values(), key=exposure_order)
+
+
+def _stable(taint: Taint) -> tuple:
+    return (taint.source, taint.flow, taint.description, taint.trust.value, sorted(taint.events or ()),
+            taint.events is None, taint.via, taint.entries, taint.bound, taint.inferred)
+
+
+def exposure_order(exposure: Exposure) -> tuple:
+    """Most severe first; ties in a fixed order, so the same input always gives the same report."""
+    return (-int(exposure.severity), exposure.taint.flow, exposure.reason, _stable(exposure.taint))
 
 
 def flow_confidence(exposure: Exposure, triggers: frozenset[str] | None) -> tuple[Confidence, str]:

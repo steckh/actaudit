@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from . import PROJECT_URL, __version__
 from .models import Confidence, Finding, Severity
-from .rules import RULES, Rule
+from .rules import ALL_RULES, Rule
 from .scanner import ScanResult
 from .score import Score, format_points
 
@@ -43,10 +43,19 @@ SECURITY_SEVERITY = {
 _SARIF_BASELINE = {"new": "new", "unchanged": "unchanged", "severity-changed": "updated"}
 
 
+def _files(result: ScanResult) -> str:
+    total = result.scanned
+    if result.files and result.code_files:
+        workflows = len(result.files)
+        return (f"{total} files ({workflows} workflow{'s' if workflows != 1 else ''} or action"
+                f"{'s' if workflows != 1 else ''}, {len(result.code_files)} other)")
+    return f"{total} file{'s' if total != 1 else ''}"
+
+
 def summary_line(result: ScanResult) -> str:
-    if not result.files:
-        return "No workflow or composite action files found."
-    files = f"{len(result.files)} file{'s' if len(result.files) != 1 else ''}"
+    if not result.scanned:
+        return "No files to check found."
+    files = _files(result)
     suppressed = f" ({result.suppressed} suppressed inline)" if result.suppressed else ""
     baseline = ""
     if result.baseline is not None:
@@ -144,10 +153,10 @@ def render_compact(result: ScanResult, *, color: bool = False) -> str:
 
 def next_steps(result: ScanResult) -> list[str]:
     """A few pointers after a text report: what to read, what can be fixed for you, how to quiet what's reviewed."""
-    if not result.files:
+    if not result.scanned:
         if result.errors:
             return []
-        return ["actaudit looks for workflows in .github/workflows/ and for action.yml files. Run it in a "
+        return ["actaudit looks for workflows in .github/workflows/, action.yml files and source code. Run it in a "
                 "repository, or pass a path: `actaudit path/to/repo`, or `actaudit --repo owner/name`."]
     if not result.findings:
         return []
@@ -237,12 +246,14 @@ def render_json(result: ScanResult, *, score: Score | None = None) -> str:
     document = {
         "tool": {"name": "actaudit", "version": __version__},
         "summary": {
-            "files": len(result.files),
+            "files": result.scanned,
+            "workflow_files": len(result.files),
+            "code_files": len(result.code_files),
             "findings": len(result.findings),
             "suppressed": result.suppressed,
             "by_severity": {s.label: counts.get(s.label, 0) for s in sorted(Severity, reverse=True)},
         },
-        "files": result.files,
+        "files": [*result.files, *result.code_files],
         "errors": result.errors,
         "notes": result.notes,
         "findings": [
@@ -320,7 +331,7 @@ def render_github(result: ScanResult) -> str:
 
 
 def render_sarif(result: ScanResult) -> str:
-    index = {rule.info.id: i for i, rule in enumerate(RULES)}
+    index = {rule.info.id: i for i, rule in enumerate(ALL_RULES)}
     rules = [
         {
             "id": rule.info.id,
@@ -335,12 +346,12 @@ def render_sarif(result: ScanResult) -> str:
             "helpUri": rule_help_url(rule),
             "defaultConfiguration": {"level": SARIF_LEVEL[rule.info.default_severity]},
             "properties": {
-                "tags": ["security", "github-actions", rule.info.name],
+                "tags": ["security", "code" if rule.info.id >= "AA100" else "github-actions", rule.info.name],
                 "precision": "high",
                 "security-severity": SECURITY_SEVERITY[rule.info.default_severity],
             },
         }
-        for rule in RULES
+        for rule in ALL_RULES
     ]
     results = []
     for finding in result.findings:
@@ -391,9 +402,10 @@ def render_sarif(result: ScanResult) -> str:
 
 def render_rules_table() -> str:
     lines = []
-    for rule in RULES:
+    width = max(len(rule.info.name) for rule in ALL_RULES)
+    for rule in ALL_RULES:
         info = rule.info
-        lines.append(f"{info.id}  {info.name:<24} {info.default_severity.label:<8} {info.title}")
+        lines.append(f"{info.id}  {info.name:<{width}}  {info.default_severity.label:<8} {info.title}")
     return "\n".join(lines) + "\n"
 
 
@@ -436,11 +448,11 @@ def render_rules_markdown() -> str:
         "| ID | Name | Typical severity | Finds |",
         "|----|------|------------------|-------|",
     ]
-    for rule in RULES:
+    for rule in ALL_RULES:
         info = rule.info
         anchor = f"{info.id.lower()}-{info.name}"
         out.append(f"| [{info.id}](#{anchor}) | `{info.name}` | {info.default_severity.label} | {info.summary} |")
-    for rule in RULES:
+    for rule in ALL_RULES:
         info = rule.info
         out += ["", f"## {info.id} {info.name}", "", f"**{info.title}.** {info.summary}", "", info.description,
                 "", "### How to fix", "", info.remediation]
