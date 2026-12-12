@@ -89,7 +89,7 @@ ways untrusted data reaches a script, and it flags safe code. actaudit models th
 ```mermaid
 flowchart LR
     A["github.event.comment.body<br/>(anyone can write it)"] --> B["env.BODY"]
-    B --> C["echo &quot;cmd=$BODY&quot; >> $GITHUB_OUTPUT"]
+    B --> C["echo #quot;cmd=$BODY#quot; >> $GITHUB_OUTPUT"]
     C --> D["steps.parse.outputs.cmd"]
     D --> E["job output → needs.parse.outputs.cmd"]
     E --> F["matrix / reusable workflow input"]
