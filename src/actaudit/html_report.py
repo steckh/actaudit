@@ -208,7 +208,7 @@ def _triggers(triggers: list[str], kind: str = "workflow") -> str:
     return tags or f'<span class="dim">{"used as a step" if kind == "action" else "none"}</span>'
 
 
-def _secrets(names: list[str], everything: bool) -> str:
+def _secret_names(names: list[str], everything: bool) -> str:
     if everything:
         return "<strong>all secrets</strong>"
     if not names:
@@ -250,7 +250,7 @@ def _files(posture: Posture) -> str:
         rows.append(
             f'<tr><td class="mono">{_e(f.path)}{kind}</td><td>{_triggers(f.triggers, f.kind)}</td>'
             f'<td>{_e(f.permissions)}</td><td>{writes}</td><td>{runners}</td>'
-            f'<td>{_secrets(f.secrets, f.all_secrets)}</td><td>{_findings_cell(f.findings)}</td></tr>')
+            f'<td>{_secret_names(f.secret_names, f.all_secrets)}</td><td>{_findings_cell(f.findings)}</td></tr>')
     return ('<section id="workflows"><h2>Files</h2><p class="lede">Every workflow and composite action scanned, with '
             'what code running in it could reach.</p><div class="scroll"><table><thead><tr><th>File</th>'
             '<th>Triggers</th><th>Workflow permissions</th><th>Jobs that can write</th><th>Self-hosted runners</th>'

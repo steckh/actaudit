@@ -32,8 +32,8 @@ class FilePosture:
     permissions: str  # the workflow-level `permissions:`, summarized
     write_jobs: list[str]  # "job: what it can write", for jobs whose token can write
     self_hosted: list[str]  # jobs on self-hosted runners
-    secrets: list[str]
-    all_secrets: bool
+    secret_names: list[str]  # names from `secrets.NAME` references, never values
+    all_secrets: bool  # `secrets: inherit`, `toJSON(secrets)` or `secrets[...]`: every secret is reachable
     findings: Counter = field(default_factory=Counter)  # by Severity
 
     @property
@@ -126,12 +126,12 @@ def _dependencies(analysis: Analysis) -> list[Dependency]:
 def _file_posture(analysis: Analysis, findings: list[Finding]) -> FilePosture:
     doc = analysis.doc
     triggers = sorted(analysis.own_triggers)
-    secrets: set[str] = set()
+    referenced: set[str] = set()
     everything = False
     write_jobs, self_hosted = [], []
     for job in analysis.jobs:
         names, all_of_them = secret_names(job)
-        secrets |= set(names)
+        referenced |= set(names)
         everything |= all_of_them
         token = token_summary(job) or ""
         if "can write" in token or "write-all" in token:
@@ -147,7 +147,7 @@ def _file_posture(analysis: Analysis, findings: list[Finding]) -> FilePosture:
         permissions=_summarize_permissions(data) if doc.kind == "workflow" else "set by the calling workflow",
         write_jobs=write_jobs,
         self_hosted=self_hosted,
-        secrets=sorted(secrets),
+        secret_names=sorted(referenced),
         all_secrets=everything,
         findings=Counter(f.severity for f in findings if f.location.path == doc.display),
     )
