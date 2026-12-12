@@ -79,6 +79,11 @@ jobs:
         with:
           languages: python, actions
           queries: security-extended
+          # The test fixtures and the lab are vulnerable on purpose: they are what actaudit is tested against.
+          config: |
+            paths-ignore:
+              - tests/fixtures
+              - lab
       - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: codeql
