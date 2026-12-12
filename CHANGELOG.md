@@ -27,6 +27,21 @@ and the project uses [semantic versioning](https://semver.org/).
 * New rules: AA012 `mutable-dependency-chain`, AA013 `pin-comment-mismatch`, AA014 `cache-poisoning` (correlated
   with AA001/AA002 entry points), AA015 `remote-script-execution`.
 * AA005 checks `container:` and `services:` images.
+* **Config file**: `.github/actaudit.yml` (or `.actaudit.yml`) holds a repository's settings: severity thresholds,
+  excludes, trusted owners, score weights, and ignores that are either global or limited to some files, with a
+  reason. Command-line options win; `--config FILE` and `--no-config` override discovery.
+* **GitHub annotations** (`-f github`): findings as workflow commands, shown on pull request lines without code
+  scanning, so on private repositories too. Everything from scanned files is escaped. The action prints them by
+  default (`annotations: false` turns that off).
+* **pre-commit hook** (`id: actaudit`): scans the whole repository when a workflow, an action or the config
+  changes.
+* `workflow_run` workflows are checked against the workflows they listen to when those are scanned too: if none of
+  them runs for pull requests, the run can't come from a fork.
+* Label-only `pull_request_target` triggers (`types: [labeled]`) are recognised as a maintainer gate, also through
+  reusable-workflow calls; so are team-membership and permission checks before a checkout.
+* Fuzz tests for the expression parser, the shell and JavaScript context scanners, and the whole pipeline on
+  mutated workflows (`ACTAUDIT_FUZZ=N` runs N times more cases).
+* PyPI metadata: project links, Python version classifiers, and README links made absolute for PyPI.
 * `actaudit banner`: a giant watching eye over the name, as animated 24-bit terminal art with a plain ASCII
   fallback; `--svg` writes the animated SVG shown in the README.
 * Taint now flows back out of composite actions and reusable workflows through their outputs, per caller.
@@ -54,6 +69,13 @@ False positives found by scanning real projects, each with a regression test:
   major-version comment is low, not a possible impostor commit.
 * `--repo` uses the repository's canonical name, so a transferred repository's own workflows aren't called
   third-party, and a workflow fetched from the scanned repository at a ref is labelled as such.
+* A second validation round on 103 projects (2,234 workflow files, no crashes) removed every critical false
+  positive found there: same-repository guards with a literal `owner/repo` (now read from the parsed condition, so
+  `||` no longer counts as a guard), JSON used as JavaScript code or inside a quoted heredoc, outputs of
+  changed-files actions that hold no file names, `git fetch` without a checkout, pull request code checked out into
+  a subdirectory that nothing runs, and test jobs on tags that can't publish (AA014).
+* `gh pr checkout N && make` on one line is now seen as running the checkout (it was medium, now critical).
+* The message for critical injections no longer claims the token can write when `permissions:` limits it.
 * The dependency audit in CI checks the installed dependencies themselves, instead of failing on actaudit not
   being on PyPI.
 

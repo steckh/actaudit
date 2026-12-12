@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from typing import Any
 
 from ..analysis import Analysis
+from ..guards import same_repo_guard
 from ..models import Finding, Severity
+from ..workflow import Job
 from ..yamlio import locate_in
-from .base import Options, Rule, RuleInfo, conditions
+from .base import Options, Rule, RuleInfo
 
 PRIVILEGED_TRIGGERS = frozenset({"pull_request_target", "workflow_run"})
 _ACTOR_CHECK = re.compile(
@@ -15,6 +18,15 @@ _ACTOR_CHECK = re.compile(
     r"|(?:contains|startsWith|endsWith)\(\s*github\.(?:actor|triggering_actor)\s*,\s*'[^']*(?:bot|dependabot)[^']*'",
     re.IGNORECASE,
 )
+
+
+
+def _conditions(job: Job) -> Iterator[tuple[Any, str, str]]:
+    if isinstance(job.node.get("if"), str):
+        yield job.node, "if", job.node["if"]
+    for step in job.steps:
+        if isinstance(step.node.get("if"), str):
+            yield step.node, "if", step.node["if"]
 
 
 class SpoofableBotCheck(Rule):
@@ -49,13 +61,16 @@ class SpoofableBotCheck(Rule):
         if triggers is None or not (exposed := triggers & PRIVILEGED_TRIGGERS):
             return
         events = ", ".join(f"`{e}`" for e in sorted(exposed))
-        for parent, key, text in conditions(analysis):
-            match = _ACTOR_CHECK.search(text)
-            if not match:
-                continue
-            yield self.finding(
-                analysis.doc, locate_in(analysis.doc, parent, key, match.group()), Severity.HIGH,
-                f"This {events} workflow decides whether to trust the event with `{match.group()}`. "
-                "`github.actor` is whoever triggered the latest event, which an attacker can arrange to be a bot "
-                "on their own pull request.",
-            )
+        for job in analysis.jobs:
+            for parent, key, text in _conditions(job):
+                match = _ACTOR_CHECK.search(text)
+                if not match:
+                    continue
+                if same_repo_guard(job.condition, text, triggers=triggers):
+                    continue  # fork pull requests never reach it, whoever the actor is
+                yield self.finding(
+                    analysis.doc, locate_in(analysis.doc, parent, key, match.group()), Severity.HIGH,
+                    f"This {events} workflow decides whether to trust the event with `{match.group()}`. "
+                    "`github.actor` is whoever triggered the latest event, which an attacker can arrange to be a bot "
+                    "on their own pull request.",
+                )

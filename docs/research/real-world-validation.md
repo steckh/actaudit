@@ -74,3 +74,46 @@ recall. A clean result for a project means actaudit found nothing, not that noth
 
 Findings that may be exploitable are reported privately to the project through its security policy, and are
 described here only after a fix, or not at all. See [SECURITY.md](../../SECURITY.md).
+
+## Second round: 103 projects
+
+* **Corpus** (December 2026): the workflow and action files of 103 widely used repositories across languages and
+  ecosystems: web frameworks and build tools, language toolchains, databases, infrastructure and cloud-native
+  tools, machine-learning libraries and developer platforms. 2,234 workflow files, plus local actions.
+* **How**: sparse, shallow clones of each repository's `.github/` directory, scanned with
+  `actaudit scan DIR --min-severity info -f json`. The same clones were scanned with the previous commit to compare
+  findings one by one. Nothing was executed.
+* **Robustness**: no crash, no parse error and no internal rule error in any file. The whole corpus scans in about
+  45 seconds on a laptop.
+
+The first pass reported 8 critical and 187 high findings. Reading every critical finding, and every pattern behind
+the high ones, turned up these false positives. Each is now a regression test in `tests/test_real_world.py`, next
+to the closest pattern that must still be reported:
+
+| Pattern | Before | Now |
+|---|---|---|
+| A job guarded by `head.repo.full_name == 'owner/repo'` (a literal name, not `github.repository`), possibly combined with other conditions | critical (AA002, AA001), high (AA011) | not reported / low: only branches of the repository itself get in. Guards are now read from the parsed expression, so `a \|\| guard` no longer counts as a guard. |
+| `const files = ${{ steps.filter.outputs.x_files }};` with `list-files: json`, or `${{ toJSON(x) }}` used as JavaScript code | critical (AA001) | not reported: JSON is an inert JavaScript expression. The same value inside a string, a template literal or a comment is still reported. |
+| `${{ toJson(github) }}` inside a quoted heredoc (`<< 'EOF'`) | high (AA001) | not reported: nothing expands there, and JSON has no raw newline to end the heredoc. Unquoted heredocs and single-quoted strings are still reported. |
+| `tj-actions/changed-files` outputs like `any_changed` or `*_count`, `tj-actions/branch-names` outputs like `is_default` | high (AA001) | not reported: only outputs that hold file or branch names are attacker-controlled. |
+| `git fetch origin pull/N/head:pr` with no checkout of the fetched commits | critical (AA002) | not reported: the working tree still holds the base branch. A later `git checkout`, `merge`, `reset`, `FETCH_HEAD` and so on is still reported. |
+| Pull request code checked out into `path: pr`, read by a tool that runs from the base checkout | critical (AA002) | high: the PR code isn't run, but it is still input to a privileged job. Running anything inside that directory (`cd pr`, `make -C pr`, `working-directory: pr`, `./pr/...`) stays critical. |
+| A maintainer permission check before the checkout (a team-membership action, `getCollaboratorPermissionLevel`) | critical (AA002) | high, with the check named as the mitigation. |
+| `pull_request_target: {types: [labeled]}` calling reusable workflows that check out the PR | critical (AA002) | high: only someone with triage access can add a label. The gate is now followed through reusable-workflow calls, and one caller without it is enough to keep the finding critical. |
+| A `workflow_run` workflow listening to a workflow that only runs on `push` and `workflow_dispatch` | critical (AA002), high (AA003) | not reported, when that upstream workflow is part of the scan: no fork pull request can start the run. |
+| A test job that also runs for tags, with a read-only token and a cache | high (AA014) | not reported: it can't publish anything. |
+| `gh pr checkout N && make` on one line | medium | critical: commands chained on the checkout line were missed. This is a missed detection, not a false positive. |
+
+After the fixes, the same clones give **0 critical and 117 high findings**:
+
+* 84 are actions used at a branch (`@main`, `@master`, `@stable`): correct, and the most common supply-chain risk
+  in the corpus.
+* 22 are file names from changed-files actions, or JSON in single quotes, reaching shell scripts in workflows that
+  also run for pushes. A merged pull request can add a file whose name is a command, so these are real flows.
+  Whether one is exploitable depends on what reaches the default branch, so they are reported at high, not
+  critical.
+* 8 are `workflow_run` workflows that download artifacts from upstream runs that do run for pull requests, and
+  5 are pull request checkouts behind a maintainer gate. These need case-by-case review. Any that turn out to be
+  exploitable are reported privately to the projects concerned, and no details are published here.
+
+The remaining 2 are cache restores in release jobs.

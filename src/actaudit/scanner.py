@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .analysis import Analysis, analyze_all
 from .baseline import BaselineDiff, BaselineEntry, compare
+from .config import Suppression
 from .models import Category, Confidence, Finding, Location, Severity
 from .resolve import DependencyResolver
 from .rules import RULES, Options
@@ -233,8 +234,20 @@ def scan(targets: Iterable[Path | str], *, min_severity: Severity = Severity.LOW
          excludes: Iterable[str] = (), options: Options | None = None,
          display_base: Path | None = None, repository: str | None = None,
          baseline: list[BaselineEntry] | None = None, include_baselined: bool = False,
-         dependencies: DependencyResolver | None = None) -> ScanResult:
-    """Scan files; with `dependencies`, third-party actions and reusable workflows they use are fetched too."""
+         dependencies: DependencyResolver | None = None, suppressions: Iterable[Suppression] = ()) -> ScanResult:
+    """Scan files; with `dependencies`, third-party actions and reusable workflows they use are fetched too.
+
+    `suppressions` (from a config file) hide a rule's findings in some files; they count as suppressed.
+    """
+    suppressions = list(suppressions)
+
+    def suppressed(finding: Finding) -> bool:
+        doc = by_display.get(finding.location.path)
+        if doc is not None and _suppressed(doc, finding):
+            return True
+        path = doc.path if doc is not None else None
+        return any(s.matches(finding.rule_id, path, finding.location.path) for s in suppressions)
+
     ignored = {rule_id.upper() for rule_id in ignore}
     documents, errors = load_documents([Path(t) for t in targets], excludes=excludes, display_base=display_base,
                                        repository=repository)
@@ -265,11 +278,10 @@ def scan(targets: Iterable[Path | str], *, min_severity: Severity = Severity.LOW
                         analyses=[a for a in analyses.values() if a.doc.path in own])
     if dependencies is not None:
         result.notes = list(dependencies.notes)
-    unsuppressed = [f for f in findings if (d := by_display.get(f.location.path)) is None or not _suppressed(d, f)]
+    unsuppressed = [f for f in findings if not suppressed(f)]
     findings = [_correlate(f, unsuppressed) for f in findings]
     for finding in _dedupe(findings):
-        doc = by_display.get(finding.location.path)
-        if doc is not None and _suppressed(doc, finding):
+        if suppressed(finding):
             result.suppressed += 1
         elif finding.severity >= min_severity:
             result.findings.append(finding)

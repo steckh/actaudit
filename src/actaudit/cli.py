@@ -13,11 +13,13 @@ from . import __version__
 from .banner import show as show_banner
 from .banner import write_svg
 from .baseline import BaselineError, compare_reports, load_baseline
+from .config import Config, ConfigError, find_config, load_config
 from .fix import plan_fixes, write_fixes
 from .html_report import render_html
 from .models import Severity
 from .remote import RemoteError, fetch_repository
 from .reporting import (
+    render_github,
     render_json,
     render_rule,
     render_rules_markdown,
@@ -43,6 +45,9 @@ def _severity(value: str) -> Severity:
         raise argparse.ArgumentTypeError(str(exc)) from None
 
 
+_UNSET = object()  # --fail-on not given: the config file or the default decides
+
+
 def _fail_on(value: str) -> Severity | None:
     return None if value.strip().lower() == "none" else _severity(value)
 
@@ -57,8 +62,8 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
 
     scan_cmd = commands.add_parser("scan", help="scan workflow and composite action files (default)")
-    _add_scan_options(scan_cmd, formats=("text", "json", "sarif", "html"), default_format="text", output=None,
-                      score=False)
+    _add_scan_options(scan_cmd, formats=("text", "json", "sarif", "html", "github"), default_format="text",
+                      output=None, score=False)
     report_cmd = commands.add_parser(
         "report", help="write an HTML report: posture overview, threat paths, findings and score",
         description="Scan like `actaudit scan` and write a self-contained HTML report.")
@@ -127,9 +132,9 @@ def _add_scan_options(scan_cmd: argparse.ArgumentParser, *, formats: tuple[str, 
                         help="leave the security score out" + ("" if score else " (default)"))
     scan_cmd.add_argument("--score-weights", type=_weights, metavar="LEVEL=POINTS,...",
                           help="points each finding costs by severity (default: critical=25,high=10,medium=4,low=1)")
-    scan_cmd.add_argument("--min-severity", type=_severity, default=Severity.LOW, metavar="LEVEL",
+    scan_cmd.add_argument("--min-severity", type=_severity, default=None, metavar="LEVEL",
                           help="hide findings below LEVEL: info, low, medium, high, critical (default: low)")
-    scan_cmd.add_argument("--fail-on", type=_fail_on, default=Severity.HIGH, metavar="LEVEL",
+    scan_cmd.add_argument("--fail-on", type=_fail_on, default=_UNSET, metavar="LEVEL",
                           help="exit with status 1 if a finding is at least LEVEL, or 'none' (default: high)")
     scan_cmd.add_argument("--ignore", action="append", default=[], metavar="RULE",
                           help="skip a rule by id or name; repeat or separate with commas")
@@ -137,6 +142,11 @@ def _add_scan_options(scan_cmd: argparse.ArgumentParser, *, formats: tuple[str, 
                           help="skip files whose path matches GLOB; repeatable")
     scan_cmd.add_argument("--trust-owner", action="append", default=[], metavar="OWNER",
                           help="treat actions from OWNER like GitHub's own when checking pins; repeatable")
+    configured = scan_cmd.add_mutually_exclusive_group()
+    configured.add_argument("--config", type=Path, metavar="FILE",
+                            help="read settings from FILE (default: .github/actaudit.yml or .actaudit.yml in the "
+                                 "scanned repository, if there is one)")
+    configured.add_argument("--no-config", action="store_true", help="ignore any config file")
     scan_cmd.add_argument("--baseline", metavar="FILE", type=Path,
                           help="compare with an earlier JSON report: hide findings already in it, report what is "
                                "new or resolved, and apply --fail-on to new findings only")
@@ -203,8 +213,30 @@ def _label(path: Path) -> str:
 def _run_scan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.repo and args.paths:
         parser.error("give either PATHs or --repo, not both")
-    ignore = _resolve_ignores(args.ignore, parser)
-    options = Options(trusted_owners=frozenset(o.lower() for o in args.trust_owner))
+    config = Config()
+    if not args.no_config and not args.repo:
+        path = args.config or find_config([Path(p) for p in args.paths or ["."]])
+        if path is not None:
+            try:
+                config = load_config(path)
+            except ConfigError as exc:
+                print(f"actaudit: {exc}", file=sys.stderr)
+                return EXIT_ERROR
+    elif args.config is not None:  # with --repo: the file applies to that repository
+        try:
+            config = load_config(args.config)
+        except ConfigError as exc:
+            print(f"actaudit: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+    if args.min_severity is None:
+        args.min_severity = config.min_severity if config.min_severity is not None else Severity.LOW
+    if args.score_weights is None:
+        args.score_weights = config.score_weights
+    if args.fail_on is _UNSET:
+        args.fail_on = config.fail_on if config.fail_on_set else Severity.HIGH
+    ignore = _resolve_ignores(args.ignore, parser) | config.ignored_rules
+    owners = [*args.trust_owner, *config.trusted_owners]
+    options = Options(trusted_owners=frozenset(o.lower() for o in owners))
     baseline = None
     if args.baseline is not None:
         try:
@@ -219,8 +251,9 @@ def _run_scan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             token=os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"),
             verify_pins=args.verify_pins,
         )
-    settings = dict(min_severity=args.min_severity, ignore=ignore, excludes=args.exclude, options=options,
-                    baseline=baseline, include_baselined=args.include_baselined, dependencies=dependencies)
+    settings = dict(min_severity=args.min_severity, ignore=ignore, excludes=[*args.exclude, *config.excludes],
+                    options=options, baseline=baseline, include_baselined=args.include_baselined,
+                    dependencies=dependencies, suppressions=config.suppressions)
 
     if args.repo:
         with tempfile.TemporaryDirectory(prefix="actaudit-") as tmp:
@@ -248,6 +281,8 @@ def _run_scan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         report = render_sarif(result)
     elif args.format == "html":
         report = render_html(result, target=target, score=score)
+    elif args.format == "github":
+        report = render_github(result)
     else:
         width = min(shutil.get_terminal_size((100, 24)).columns, 120)
         report = render_text(result, color=_use_color(args), width=width, score=score)

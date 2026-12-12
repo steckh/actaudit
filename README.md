@@ -47,7 +47,7 @@ $ actaudit lab/vulnerable-repo/.github/workflows/pr-preview.yml
   34:85    CRITICAL AA001 template-injection  [data-flow, high confidence]
            `${{ github.head_ref }}` is pasted into a shell script before it runs. Anyone with a
            GitHub account can set it via `pull_request_target`, which runs with repository secrets
-           and a GITHUB_TOKEN that can write.
+           and, unless `permissions:` limits it, a GITHUB_TOKEN that can write.
            34 | ...event.pull_request.number }} --body "Preview for ${{ github.head_ref }} is ready"
                                                                     ^
            path: github.head_ref (pull request branch name)
@@ -133,6 +133,7 @@ actaudit --repo owner/name@v2.1.0          # ...at a specific ref
 
 actaudit -f sarif -o actaudit.sarif        # SARIF 2.1.0 for GitHub code scanning
 actaudit -f json                           # machine-readable output
+actaudit -f github                         # annotations on pull request lines, from any CI step
 actaudit --min-severity medium             # hide low and info findings
 actaudit --fail-on critical                # exit 1 only on critical findings (default: high; or `none`)
 actaudit --ignore AA005,excessive-permissions
@@ -196,6 +197,35 @@ To suppress a finding you have reviewed, add a comment on its line or on the lin
 - run: echo "${{ inputs.tag }}"  # actaudit: ignore[AA001]
 ```
 
+**Configuration.** Settings shared by everyone who scans the repository go in `.github/actaudit.yml` (or
+`.actaudit.yml`), which actaudit finds by itself. Options on the command line win; `--no-config` ignores the file and
+`--config FILE` reads another one.
+
+```yaml
+min-severity: low
+fail-on: high                  # or `none`
+exclude: ["tests/fixtures/*"]  # globs, relative to the repository root
+trust-owners: [my-org]
+score-weights: {critical: 30, high: 10}
+ignore:
+  - AA005                      # a rule everywhere, by id or name
+  - rule: untrusted-checkout   # or only in some files, with the reason on record
+    paths: [".github/workflows/benchmark.yml"]
+    reason: runs only after a maintainer approves it
+```
+
+**pre-commit.** To check workflows before they are committed, add this to `.pre-commit-config.yaml`. It scans the
+whole repository whenever a workflow, an action or the config file changes, so flows between reusable workflows
+and their callers are followed.
+
+```yaml
+repos:
+  - repo: https://github.com/steckh/actaudit
+    rev: v0.2.0
+    hooks:
+      - id: actaudit
+```
+
 `--repo` calls the GitHub API without authentication, which allows 60 requests an hour. Set `GITHUB_TOKEN` for a
 higher limit. It lists only the repository root and `.github/`, so it takes three API calls even for very large
 monorepos.
@@ -231,16 +261,21 @@ jobs:
           sarif_file: actaudit.sarif
 ```
 
-Findings then appear in the repository's **Security → Code scanning** tab and as annotations on pull requests.
+Findings then appear in the repository's **Security → Code scanning** tab. The action also prints them as
+annotations on the changed lines of pull requests, which works on private repositories without code scanning
+(`annotations: false` turns that off).
 
 | Input | Default | Description |
 |-------|---------|-------------|
 | `path` | `.` | Directory or file to scan |
-| `format` | `sarif` | `sarif`, `json`, `text` or `html` |
+| `format` | `sarif` | `sarif`, `json`, `text`, `html` or `github` |
 | `output` | `actaudit.sarif` | File to write the report to |
 | `min-severity` | `low` | Hide findings below this severity |
 | `fail-on` | `high` | Fail the step on findings at least this severe, or `none` |
 | `args` | | Extra arguments, such as `--ignore AA005 --trust-owner my-org` |
+| `annotations` | `true` | Also annotate findings on pull request lines |
+
+Settings in `.github/actaudit.yml` apply here too.
 
 ## Try it: the lab
 
@@ -265,11 +300,14 @@ workflows, safe look-alikes that must not be flagged, and parser edge cases. Eac
 expected, with severity, and `python -m actaudit.benchmark tests/fixtures` reports precision and recall per rule.
 The current results are in [docs/benchmark.md](docs/benchmark.md); the test suite fails if they drift.
 
-It has also been run against the workflows of large open-source projects (Python, Node.js, PyTorch, VS Code,
-React, Next.js, Home Assistant, Rust and others). Patterns found there that synthetic tests miss, such as the new
-`uses: $/...` syntax, `event_name == 'pull_request' && head.sha` guards, and placeholder values like
-`github-token: no-authentication`, each became a regression test. See
-[real-world validation](docs/research/real-world-validation.md).
+It has also been run against the workflows of more than 100 large open-source projects (2,200+ files: Kubernetes
+tools, Terraform, Grafana, Django, Rust, Go, Node.js and Python ecosystems, and others) without a crash or parse
+error, in under a minute. Patterns found there that synthetic tests miss became regression tests
+([`tests/test_real_world.py`](tests/test_real_world.py)), among them: same-repository guards written with a literal
+`owner/repo`, JSON passed as JavaScript code (`const x = ${{ toJSON(...) }};`), JSON in a quoted heredoc,
+`git fetch` of a pull request without a checkout, PR code checked out into a subdirectory that nothing runs,
+maintainer permission checks, label-gated triggers followed through reusable workflows, and `workflow_run`
+workflows whose upstream workflow never runs for forks. See [real-world validation](docs/research/real-world-validation.md).
 
 ## Documentation
 
@@ -290,10 +328,12 @@ src/actaudit/
   workflow.py      typed views over workflows, jobs, steps and `uses:` references
   yamlio.py        YAML loading with line and column tracking
   credentials.py   finding hardcoded credentials, and masking them in everything actaudit prints
+  guards.py        `if:` conditions that keep fork pull requests out of a job
+  jscontext.py     where a ${{ }} sits in JavaScript (code, string, template literal, comment)
   impact.py        what code execution in a job is worth: token permissions, secrets, OIDC
   rules/           one module per rule (AA001-AA015)
   scanner.py       discovery, rule execution, suppressions, correlation, baselines
-  reporting.py     text, JSON, SARIF and Markdown output
+  reporting.py     text, JSON, SARIF, GitHub annotation and Markdown output
   html_report.py   the HTML report; posture.py and score.py feed it
   fix.py           shell-aware rewriting of template injections, with verification
   baseline.py      fingerprint-based comparison of reports
@@ -301,6 +341,7 @@ src/actaudit/
   remote.py        read-only GitHub downloads
   benchmark.py     precision and recall against the fixture corpus
   cli.py           command-line interface
+  config.py        the per-repository config file (.github/actaudit.yml)
   banner.py        the eye: terminal pixel art, ASCII fallback and the README's SVG
 lab/               deliberately vulnerable and fixed demo repositories
 tests/             unit, end-to-end and regression tests; tests/fixtures is the annotated corpus
@@ -325,7 +366,9 @@ actaudit is a static analyzer, so it reasons about what a workflow *could* do:
 - [x] `actaudit fix` for template injection
 - [x] Cache-poisoning detection, correlated with entry points
 - [x] HTML report, baselines, score
-- [ ] A config file for per-repository trusted owners, ignores and score weights
+- [x] A config file for per-repository trusted owners, ignores and score weights
+- [x] GitHub annotations and a pre-commit hook
+- [ ] Publish to PyPI
 - [ ] Fixes for more rules (permissions blocks, pinning) as reviewable suggestions
 
 ## Responsible use

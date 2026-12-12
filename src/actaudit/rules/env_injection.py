@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from ..analysis import Analysis, Scope, shell_variables
 from ..impact import job_impact
 from ..models import Confidence, Finding, Severity
-from ..taint import EMPTY, rank, union
+from ..taint import EMPTY, union
 from ..workflow import Job, as_map, as_text
 from ..yamlio import Document, locate, value_position
 from .base import Options, Rule, RuleInfo
@@ -80,7 +80,7 @@ class EnvInjection(Rule):
             taints = scope.text(text)
             if not taints:
                 continue
-            exposures = rank(taints, analysis.triggers)
+            exposures = self.exposures(taints, analysis, job)
             position = value_position(env, key)
             yield self.taint_finding(
                 analysis, position, exposures,
@@ -95,7 +95,8 @@ class EnvInjection(Rule):
             return
         doc = step.doc
         start = step.position("run")[0]
-        workflow_run = analysis.triggers is not None and "workflow_run" in analysis.triggers
+        workflow_run = analysis.triggers is not None and "workflow_run" in analysis.triggers \
+            and not analysis.upstream_trusted
         for line in run.splitlines():
             target = _FILE_WRITE.search(line)
             if not target:
@@ -108,7 +109,7 @@ class EnvInjection(Rule):
             taints = union(scope.env.get(n.lower(), EMPTY) for n in names)
             where = locate(doc, start, stripped, 0, run.count("\n") + 3) or step.position("run")
             if taints:
-                exposures = rank(taints, analysis.triggers)
+                exposures = self.exposures(taints, analysis, None if step.job.composite else step.job, step)
                 yield self.taint_finding(
                     analysis, where, exposures,
                     f"Untrusted data is written to {file_var}; a value with a newline in it can define any "

@@ -15,6 +15,7 @@ from ..expressions import (
     referenced_paths,
     try_parse,
 )
+from ..guards import same_repo_guard
 from ..impact import job_impact
 from ..models import Confidence, Finding, Severity
 from ..workflow import Job, Step, as_text
@@ -77,10 +78,21 @@ def _executes(command: str) -> bool:
 _GIT_FETCH = re.compile(r"\bgit\s+(?:fetch|pull|checkout|switch|reset|worktree\s+add|clone)\b")
 _GH_PR_CHECKOUT = re.compile(r"\bgh\s+pr\s+checkout\b")
 _PULL_REF = re.compile(r"\b(?:refs/)?pull/")
-_SAME_REPO = re.compile(
-    r"head\.repo\.full_name\s*==\s*github\.repository\b|github\.repository\s*==\s*[\w.]*head\.repo\.full_name"
-    r"|head\.repo\.fork\s*==\s*false|!\s*github\.event\.pull_request\.head\.repo\.fork",
+# Steps that stop the job unless the user who triggered it is a maintainer (team member or write access).
+_PERMISSION_ACTIONS = {
+    "themoddinginquisition/actions-team-membership", "prince-chrismc/check-actor-permissions-action",
+    "sushichop/action-repository-permission", "lannonbr/repo-permission-check-action",
+    "skjnldsv/check-actor-permission", "actions-cool/check-user-permission", "xt0rted/slash-command-action",
+}
+_PERMISSION_SCRIPT = re.compile(
+    r"getCollaboratorPermissionLevel|collaborators/[^\s/]+/permission|checkMembershipForUserInOrg|"
+    r"getMembershipForUserInOrg|/teams/[^\s/]+/memberships/",
     re.IGNORECASE,
+)
+# A `git fetch` only stores commits; these put fetched code into the working tree.
+_MATERIALIZE = re.compile(
+    r"\bgit\s+(?:checkout|switch|merge|rebase|cherry-pick|reset|pull|worktree\s+add|am|apply|restore|"
+    r"read-tree)\b|\bFETCH_HEAD\b|\bgh\s+pr\s+checkout\b"
 )
 
 
@@ -150,18 +162,68 @@ def _shell_head_references(line: str, scope: Scope) -> list[str]:
     return hits
 
 
-def _gate(job: Job, step: Step) -> str | None:
-    condition = " ".join(c for c in (job.condition, step.condition) if c)
-    if _SAME_REPO.search(condition):
+def _permission_check(job: Job, position: int) -> str | None:
+    """A step before `position` that checks the triggering user is a maintainer, described."""
+    for step in job.steps[:position]:
+        ref = step.uses_ref
+        if ref is not None and ref.kind == "remote" and ref.slug in _PERMISSION_ACTIONS:
+            return f"`{ref.slug}`"
+        script = step.run or (as_text(step.with_.get("script")) if ref is not None and ref.kind == "remote"
+                              and ref.slug == "actions/github-script" else None)
+        if script and _PERMISSION_SCRIPT.search(script):
+            return step.describe()
+    return None
+
+
+def _gate(analysis: Analysis, job: Job, step: Step, position: int) -> str | None:
+    if same_repo_guard(job.condition, step.condition, triggers=analysis.triggers):
         return "same-repo"
+    if analysis.label_gated:
+        return ("the workflow only runs when a label is added, which needs triage access; check that the label "
+                "is removed afterwards and that the checkout uses the event's head SHA")
+    condition = " ".join(c for c in (job.condition, step.condition) if c)
     lowered = condition.lower()
     if "label" in lowered:
         return "the job is gated on a label, but a PR can be updated after it was labelled (time-of-check race)"
     if "author_association" in lowered:
         return "the job is gated on author_association; make sure it excludes CONTRIBUTOR and NONE"
+    checker = _permission_check(job, position)
+    if checker:
+        return (f"{checker} checks that the user who triggered the job is a maintainer; make sure it fails the "
+                "job, and note the pull request can still change after they approved it")
     if job.node.get("environment") is not None:
         return "the job uses a deployment environment; this is only safe if it requires a manual approval"
     return None
+
+
+def _subdirectory(step: Step) -> str | None:
+    """The `path:` an actions/checkout step writes to, if it is not the workspace root."""
+    ref = step.uses_ref
+    if ref is None or ref.kind != "remote" or ref.slug != "actions/checkout":
+        return None
+    path = (as_text(step.with_.get("path")) or "").strip().strip("/")
+    path = path[2:] if path.startswith("./") else path
+    return path if path and path not in (".", "${{ github.workspace }}") and "${{" not in path else None
+
+
+def _runs_in(step: Step, directory: str) -> bool:
+    """Whether a step that runs workspace code does so inside `directory` (a checkout of PR code)."""
+    if not runs_workspace_code(step):
+        return False
+    d = re.escape(directory)
+    workdir = (as_text(step.node.get("working-directory")) or "").strip().lstrip("./")
+    if workdir == directory or workdir.startswith(directory + "/"):
+        return True
+    ref = step.uses_ref
+    if ref is not None and ref.kind == "local":
+        return bool(re.match(rf"\./{d}(?:/|$)", ref.raw.strip()))
+    run = step.run or ""
+    return bool(re.search(
+        rf"\b(?:cd|pushd)\s+[\"']?(?:\./)?{d}\b|(?:^|[\s\"'=(])(?:\./)?{d}/[\w.-]|"
+        rf"--(?:prefix|cwd|dir|directory|manifest-path|project)[= ][\"']?(?:\./)?{d}\b|"
+        rf"\b(?:make|gmake)\b[^\n;&|\"']*\s-C\s*(?:\./)?{d}\b",
+        run,
+    ))
 
 
 class UntrustedCheckout(Rule):
@@ -197,6 +259,8 @@ class UntrustedCheckout(Rule):
         triggers = analysis.triggers
         if triggers is not None and not (triggers & PRIVILEGED_TRIGGERS):
             return
+        if triggers is not None and triggers & PRIVILEGED_TRIGGERS == {"workflow_run"} and analysis.upstream_trusted:
+            return  # it only follows runs of trusted code: no fork pull request can start it
         doc = analysis.doc
         for job in analysis.jobs:
             for position, step in enumerate(job.steps):
@@ -205,11 +269,17 @@ class UntrustedCheckout(Rule):
                 if hit is None:
                     continue
                 where, evidence, same_step = hit
-                gate = _gate(job, step)
+                gate = _gate(analysis, job, step, position)
                 if gate == "same-repo":
                     continue
 
-                runners = [s for s in job.steps[position + 1:] if runs_workspace_code(s)]
+                later = job.steps[position + 1:]
+                directory = _subdirectory(step)
+                if directory is not None:
+                    runners = [s for s in later if _runs_in(s, directory)]
+                    evidence += f" into `{directory}/`"
+                else:
+                    runners = [s for s in later if runs_workspace_code(s)]
                 severity = Severity.CRITICAL if runners or same_step else Severity.HIGH
                 details = [f"checks out: {evidence}"]
                 if same_step:
@@ -287,9 +357,21 @@ class UntrustedCheckout(Rule):
                     evidence = f"{stripped}  ({', '.join(hits)})"
                 elif _PULL_REF.search(line):
                     evidence = stripped
+                if evidence and re.search(r"\bgit\s+fetch\b", line) and not self._materialized(
+                        step, commands[number + 1:]):
+                    evidence = None  # only fetched into the object store; the working tree is unchanged
             if evidence:
                 where = locate(doc, start, stripped, 0, run.count("\n") + 3) or step.position("run")
-                after = next((c for i, c in enumerate(commands)
-                              if i > number and i not in continued and _executes(c)), None)
+                chained = [c.strip() for c in re.split(r"&&|\|\||;", line)[1:]]  # `gh pr checkout 1 && make`
+                after = next((c for c in chained if c and _executes(c)), None) or next(
+                    (c for i, c in enumerate(commands) if i > number and i not in continued and _executes(c)), None)
                 return where, evidence, after
         return None
+
+    @staticmethod
+    def _materialized(step: Step, rest: list[str]) -> bool:
+        """Whether fetched commits are later put into a working tree: in the rest of this step or a later one."""
+        if any(_MATERIALIZE.search(c) for c in rest):
+            return True
+        later = step.job.steps[step.index + 1:]
+        return any(s.run and _MATERIALIZE.search(s.run) for s in later)

@@ -9,9 +9,10 @@ from typing import Any
 
 from ..analysis import Analysis
 from ..expressions import find_expressions
+from ..guards import same_repo_guard
 from ..impact import job_impact
 from ..models import Category, Confidence, Finding, Location, Severity
-from ..taint import FORK_RESTRICTED, Exposure, describe, flow_confidence, flow_path
+from ..taint import FORK_RESTRICTED, Exposure, Taint, Trust, describe, flow_confidence, flow_path, rank
 from ..workflow import Job, Step
 from ..yamlio import Document
 
@@ -73,6 +74,24 @@ class Rule:
             confidence_reason=confidence_reason,
             origins=list(origins),
         )
+
+    @staticmethod
+    def exposures(taints: Iterable[Taint], analysis: Analysis, job: Job | None,
+                  step: Step | None = None) -> list[Exposure]:
+        """`rank(taints)`, but outsiders' input counts as a collaborator's when the job's (and step's) `if:` only
+        lets pull requests from this repository's own branches through: their authors have write access."""
+        ranked = rank(taints, analysis.triggers)
+        conditions = (job.condition if job is not None else None, step.condition if step is not None else None)
+        if not same_repo_guard(*conditions, triggers=analysis.triggers):
+            return ranked
+        lowered = [
+            Exposure(min(e.severity, Severity.LOW),
+                     "Only pull requests from this repository's own branches reach it (the `if:` checks the head "
+                     "repository), so it is set by someone with write access", e.taint)
+            if e.taint.trust is Trust.EXTERNAL else e
+            for e in ranked
+        ]
+        return sorted(lowered, key=lambda e: (-int(e.severity), e.taint.flow))
 
     def taint_finding(self, analysis: Analysis, position: tuple[int, int], exposures: list[Exposure],
                       message: str, sink: str, job: Job | None, details: Iterable[str] = ()) -> Finding:

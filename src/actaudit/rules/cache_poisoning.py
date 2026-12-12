@@ -77,16 +77,27 @@ def publish_step(step: Step) -> str | None:
     return None
 
 
+def _can_publish(permissions: object) -> bool:
+    """Whether a token with these `permissions:` can publish: create releases, push packages or sign."""
+    if permissions is None:
+        return True  # the repository default, which may be write-all
+    if isinstance(permissions, str):
+        return permissions.strip().lower() == "write-all"
+    if isinstance(permissions, dict):
+        return any(str(permissions.get(scope, "")).strip().lower() == "write"
+                   for scope in ("contents", "packages", "id-token", "attestations", "deployments"))
+    return False
+
+
 def _is_release_workflow(analysis: Analysis, job: Job) -> bool:
-    triggers = analysis.triggers or frozenset()
-    if "release" in triggers:
-        return True
-    on = as_map(analysis.doc.data.get("on"))
-    push = as_map(on.get("push"))
-    if push.get("tags") is not None:
-        return True
     permissions = job.node.get("permissions", analysis.doc.data.get("permissions"))
-    return isinstance(permissions, dict) and str(permissions.get("id-token", "")).lower() == "write"
+    if isinstance(permissions, dict) and str(permissions.get("id-token", "")).lower() == "write":
+        return True
+    triggers = analysis.triggers or frozenset()
+    on = as_map(analysis.doc.data.get("on"))
+    released = "release" in triggers or as_map(on.get("push")).get("tags") is not None
+    # A test job that also runs for tags but has a read-only token ships nothing.
+    return released and _can_publish(permissions)
 
 
 class CachePoisoning(Rule):

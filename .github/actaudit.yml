@@ -1,0 +1,6 @@
+# actaudit's settings for this repository (see `actaudit scan --help` and the README).
+min-severity: info
+fail-on: low
+exclude:
+  - "lab/*"     # deliberately vulnerable workflows, used to show what actaudit finds
+  - "tests/*"   # test fixtures

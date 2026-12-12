@@ -40,8 +40,10 @@ Resolver = Callable[[Document, 'str | None'], 'Path | None']
 
 # Third-party actions whose outputs carry attacker-chosen text: output-name glob and what the text is.
 TAINTED_OUTPUT_ACTIONS: dict[str, tuple[str, str]] = {
-    "tj-actions/changed-files": ("*", "names of files changed by the pull request or push"),
-    "tj-actions/branch-names": ("*", "branch names, which pull request authors choose"),
+    # Only the file lists: `any_changed` is true/false, `*_count` a number, `changed_keys` names from the workflow.
+    "tj-actions/changed-files": ("*files", "names of files changed by the pull request or push"),
+    # Only branch names: `is_default` and `is_tag` are true/false, and tags are pushed by maintainers.
+    "tj-actions/branch-names": ("*branch", "branch names, which pull request authors choose"),
     "dorny/paths-filter": ("*_files", "names of files changed by the pull request"),
 }
 
@@ -138,6 +140,17 @@ class Analysis:
     calls: list[CallSite] = field(default_factory=list)
     exports: TaintMap = field(default_factory=dict)  # taint of the document's declared outputs
     resolver: Resolver = field(default=lambda doc, uses: None, repr=False)
+    # For a `workflow_run` workflow: the triggers of the workflows it listens to, when all of them were scanned.
+    upstream: frozenset[str] | None = None
+    # Its only privileged trigger is `pull_request_target: {types: [labeled]}`, directly or through every caller:
+    # it runs once someone with triage access adds a label, on the commit they looked at.
+    label_gated: bool = False
+
+    @property
+    def upstream_trusted(self) -> bool:
+        """Whether every run that can trigger this `workflow_run` workflow ran trusted code: none of the workflows
+        it listens to runs for fork pull requests. Unknown upstream workflows count as untrusted."""
+        return self.upstream is not None and not (self.upstream & FORK_RUN_EVENTS)
 
     def scope(self, step: Step) -> Scope:
         return self.step_scopes.get(step.key, self.job_scopes.get(step.job.id, self.base))
@@ -430,6 +443,74 @@ def _bind(taint: Taint, triggers: frozenset[str] | None) -> Taint:
     return replace(taint, events=frozenset(events), bound=True)
 
 
+# Events whose runs execute (or report on) a fork pull request's code, and `workflow_run` chains, which may.
+FORK_RUN_EVENTS = frozenset({
+    "pull_request", "pull_request_review", "pull_request_review_comment", "workflow_run",
+})
+
+
+def _link_upstream(analyses: dict[Path, Analysis]) -> None:
+    """Fill in `Analysis.upstream` for `workflow_run` workflows whose upstream workflows were all scanned."""
+    by_name: dict[str, list[Analysis]] = {}
+    for analysis in analyses.values():
+        if analysis.doc.kind != "workflow":
+            continue
+        name = as_text(analysis.doc.data.get("name"))
+        # A workflow without `name:` is listed by its path, e.g. `.github/workflows/build.yml`.
+        keys = {name.strip()} if name else {analysis.doc.path.as_posix()}
+        keys |= {str(analysis.doc.path.as_posix()).split("/.github/workflows/")[-1]}
+        for key in keys:
+            by_name.setdefault(key, []).append(analysis)
+    for analysis in analyses.values():
+        if "workflow_run" not in analysis.own_triggers:
+            continue
+        listed = as_map(as_map(analysis.doc.data.get("on")).get("workflow_run")).get("workflows")
+        names = [str(n).strip() for n in (listed if isinstance(listed, list) else [listed]) if n is not None]
+        found: set[str] = set()
+        for name in names:
+            matches = by_name.get(name)
+            if not matches or any(m.triggers is None for m in matches):
+                break
+            for match in matches:
+                found |= match.triggers or frozenset()
+        else:
+            if names:
+                analysis.upstream = frozenset(found)
+
+
+_PRIVILEGED = frozenset({"pull_request_target", "workflow_run", "issue_comment"})
+
+
+def _labeled_only(analysis: Analysis) -> bool:
+    if analysis.own_triggers & _PRIVILEGED != {"pull_request_target"}:
+        return False
+    types = as_map(as_map(analysis.doc.data.get("on")).get("pull_request_target")).get("types")
+    names = {str(t).strip().lower() for t in (types if isinstance(types, list) else [types]) if t is not None}
+    return bool(names) and names <= {"labeled"}
+
+
+def _link_label_gates(analyses: dict[Path, Analysis]) -> None:
+    """Fill in `Analysis.label_gated`, following reusable-workflow calls down from label-gated callers."""
+    # Only callers that can bring in a privileged event matter (unknown triggers might).
+    callers: dict[Path, list[Path]] = {}
+    for path, analysis in analyses.items():
+        for call in analysis.calls:
+            if call.target in analyses and (call.triggers is None or call.triggers & _PRIVILEGED):
+                callers.setdefault(call.target, []).append(path)
+    gated = {path: _labeled_only(a) for path, a in analyses.items()}
+    for _ in range(8):  # call depth is bounded
+        changed = False
+        for path, sources in callers.items():
+            own = analyses[path].own_triggers - {"workflow_call"}
+            value = gated[path] or (not (own & _PRIVILEGED) and all(gated[s] for s in sources))
+            if value != gated[path]:
+                gated[path], changed = value, True
+        if not changed:
+            break
+    for path, analysis in analyses.items():
+        analysis.label_gated = gated[path]
+
+
 def analyze_all(docs: list[Document], max_rounds: int = 8, resolver: Resolver | None = None) -> dict[Path, Analysis]:
     """Analyze every document, feeding taint between callers and callees until nothing changes.
 
@@ -475,4 +556,6 @@ def analyze_all(docs: list[Document], max_rounds: int = 8, resolver: Resolver | 
         if frozen_seeds == seeds and new_triggers == caller_triggers and new_exports == exports:
             break
         seeds, caller_triggers, exports = frozen_seeds, new_triggers, new_exports
+    _link_upstream(analyses)
+    _link_label_gates(analyses)
     return analyses

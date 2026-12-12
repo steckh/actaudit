@@ -1,0 +1,10 @@
+- id: actaudit
+  name: actaudit
+  description: Find exploitable security problems in GitHub Actions workflows
+  entry: actaudit scan
+  language: python
+  # Runs when a workflow, an action or the config changes, and scans the whole repository so data flows between
+  # reusable workflows and their callers are followed. Settings come from .github/actaudit.yml.
+  files: (^|/)(\.github/workflows/[^/]+\.ya?ml|action\.ya?ml|\.github/actaudit\.ya?ml|\.actaudit\.ya?ml)$
+  pass_filenames: false
+  require_serial: true

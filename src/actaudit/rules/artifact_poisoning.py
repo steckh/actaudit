@@ -93,6 +93,8 @@ class ArtifactPoisoning(Rule):
     def check(self, analysis: Analysis, options: Options) -> Iterator[Finding]:
         if analysis.triggers is None or "workflow_run" not in analysis.triggers:
             return
+        if analysis.upstream_trusted:
+            return  # the workflows it listens to never run for fork pull requests
         doc = analysis.doc
         for job in analysis.jobs:
             for position, step in enumerate(job.steps):

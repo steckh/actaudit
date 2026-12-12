@@ -4,10 +4,10 @@ from collections import Counter
 from collections.abc import Iterator
 
 from ..analysis import Analysis
-from ..expressions import find_expressions
+from ..expressions import Call, Embedded, context_path, find_expressions, try_parse
+from ..jscontext import CODE, js_contexts
 from ..models import Finding, Severity
-from ..taint import rank
-from ..workflow import Step
+from ..workflow import Step, as_text
 from ..yamlio import locate_in
 from .base import Options, Rule, RuleInfo
 
@@ -20,6 +20,41 @@ def code_sinks(step: Step) -> Iterator[tuple[dict, str, str]]:
     is_github_script = ref is not None and ref.kind == "remote" and ref.slug == "actions/github-script"
     if is_github_script and isinstance(step.with_.get("script"), str):
         yield step.with_, "script", "JavaScript snippet (actions/github-script)"
+
+
+def _json_encoded(embedded: Embedded, step: Step) -> bool:
+    """Whether the expression's value is JSON: `toJSON(...)`, or a file list a step was told to emit as JSON."""
+    node = try_parse(embedded.inner)
+    if isinstance(node, Call) and node.name == "tojson":
+        return True
+    path = context_path(node) if node is not None else None
+    if not path or len(path) != 4 or path[0] != "steps" or path[2] != "outputs" or not path[3].endswith("_files"):
+        return False
+    producer = next((s for s in step.job.steps if s.id and s.id.lower() == path[1]), None)
+    ref = producer.uses_ref if producer is not None else None
+    return ref is not None and ref.kind == "remote" and ref.slug == "dorny/paths-filter" \
+        and str(producer.with_.get("list-files", "")).strip().lower() == "json"
+
+
+def _inert(parent: dict, key: str, kind: str, step: Step) -> set[int]:
+    """Start offsets of JSON-encoded expressions that cannot change the code around them.
+
+    * JavaScript: a JSON value where an expression belongs is itself a valid, inert expression.
+    * Shell: inside a quoted heredoc (`<< 'EOF'`) nothing is expanded, and JSON has no raw newlines, so it can
+      never end the heredoc. Anywhere else in a shell script JSON is not inert: `$(...)` inside its
+      double-quoted strings still runs.
+    """
+    script = parent[key]
+    spans = find_expressions(script)
+    if kind.startswith("JavaScript"):
+        contexts, safe = js_contexts(script, spans), CODE
+    else:
+        shell = (as_text(step.node.get("shell")) or "bash").strip().split()[0].lower()
+        if shell not in ("bash", "sh"):
+            return set()
+        from ..fix import sh_contexts  # fix imports the rules
+        contexts, safe = sh_contexts(script, spans), "quoted-heredoc"
+    return {e.start for e, where in zip(spans, contexts, strict=True) if where == safe and _json_encoded(e, step)}
 
 
 class TemplateInjection(Rule):
@@ -64,13 +99,16 @@ class TemplateInjection(Rule):
             scope = analysis.scope(step)
             for parent, key, kind in code_sinks(step):
                 seen: Counter[str] = Counter()
+                inert = _inert(parent, key, kind, step)
                 for embedded in find_expressions(parent[key]):
                     occurrence = seen[embedded.raw]
                     seen[embedded.raw] += 1
+                    if embedded.start in inert:
+                        continue
                     taints = scope.expression(embedded.inner)
                     if not taints:
                         continue
-                    exposures = rank(taints, analysis.triggers)
+                    exposures = self.exposures(taints, analysis, None if step.job.composite else step.job, step)
                     position = locate_in(doc, parent, key, embedded.raw, occurrence)
                     yield self.taint_finding(
                         analysis,

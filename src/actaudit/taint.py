@@ -208,7 +208,7 @@ def assess(taint: Taint, triggers: frozenset[str] | None) -> Exposure:
         return Exposure(
             Severity.CRITICAL,
             f"Anyone with a GitHub account can set it via {_events(hot)}, which runs with repository secrets "
-            "and a GITHUB_TOKEN that can write",
+            "and, unless `permissions:` limits it, a GITHUB_TOKEN that can write",
             taint,
         )
     if privileged := reach - FORK_RESTRICTED:

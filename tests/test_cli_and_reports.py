@@ -141,3 +141,53 @@ def test_text_output_escapes_terminal_control_sequences(repo, capsys):
     assert "AA015" in out
     assert esc not in out and bel not in out and rlo not in out
     assert f"{backslash}x1b]0;pwned{backslash}x07" in out and f"{backslash}u202e" in out
+
+
+# --- GitHub annotations --------------------------------------------------------------
+
+
+def _annotations(out: str) -> list[str]:
+    return [line for line in out.splitlines() if line.startswith("::")]
+
+
+def test_github_annotations(repo, capsys):
+    repo.workflow(INJECTION)
+    assert cli.main([str(repo.root), "--format", "github"]) == 1
+    lines = _annotations(capsys.readouterr().out)
+    assert len(lines) == 2
+    critical = next(line for line in lines if "AA001" in line)
+    assert critical.startswith("::error file=.github/workflows/wf.yml,line=6,col=20,title=actaudit AA001 ")
+    command, data = critical[2:].split("::", 1)
+    assert "%2C" not in command.split("title=")[0]  # the file name needs no escaping
+    assert "issue title" in data or "github.event.issue.title" in data
+    assert "Fix: " in data
+    assert next(line for line in lines if "AA006" in line).startswith("::warning ")
+
+
+def test_github_annotation_escaping():
+    from actaudit.reporting import _command_data, _command_property
+
+    assert _command_data("100% done\r\nnext") == "100%25 done%0D%0Anext"
+    assert _command_property("a,b:c%") == "a%2Cb%3Ac%25"
+    # Escaping `%` first keeps an already-escaped sequence from being decoded into a real newline.
+    assert _command_data("%0A") == "%250A"
+
+
+def test_github_annotations_cannot_be_forged_by_a_scanned_file(repo, capsys):
+    # A file name and an expression full of workflow-command syntax: every finding must stay one line.
+    repo.write(".github/workflows/x%0A,y.yml", """
+        on: issues
+        jobs:
+          a:
+            runs-on: ubuntu-latest
+            steps:
+              - run: echo "${{ github.event.issue.title || '::set-output name=x::%0A::error::forged' }}"
+    """)
+    cli.main([str(repo.root), "--format", "github", "--fail-on", "none"])
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert all(line.startswith("::") for line in lines[:-1])  # every line but the summary is one command
+    assert not any(line.startswith(("::set-output", "::error::forged")) for line in lines)
+    for line in _annotations(out):
+        command, _ = line[2:].split("::", 1)
+        assert "file=.github/workflows/x%250A%2Cy.yml," in command

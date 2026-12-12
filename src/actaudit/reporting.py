@@ -235,6 +235,38 @@ def _artifact_uri(path: str) -> dict:
     return {"uri": quote(path), "uriBaseId": "%SRCROOT%"}
 
 
+_ANNOTATION_LEVEL = {Severity.CRITICAL: "error", Severity.HIGH: "error", Severity.MEDIUM: "warning",
+                     Severity.LOW: "notice", Severity.INFO: "notice"}
+
+
+def _command_data(text: str) -> str:
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _command_property(text: str) -> str:
+    return _command_data(text).replace(":", "%3A").replace(",", "%2C")
+
+
+def render_github(result: ScanResult) -> str:
+    """GitHub Actions workflow commands: each finding becomes an annotation on its line in the pull request.
+
+    Works on any repository, private ones included, without code scanning. Text from scanned files is escaped
+    (control characters, then `%`, CR and LF), so a crafted workflow can't start a workflow command of its own.
+    """
+    lines = []
+    for f in result.findings:  # already in file and line order
+        f = _printable_finding(f)
+        title = f"actaudit {f.rule_id} {f.rule_name} ({f.severity.label}, {f.confidence.label} confidence)"
+        message = f.message + (f" Fix: {f.hint}" if f.hint else "")
+        props = (f"file={_command_property(f.location.path)},line={f.location.line},col={f.location.column},"
+                 f"title={_command_property(title)}")
+        lines.append(f"::{_ANNOTATION_LEVEL[f.severity]} {props}::{_command_data(message)}")
+    for problem in [*result.errors, *result.notes]:
+        lines.append(f"::warning title=actaudit::{_command_data(printable(problem))}")
+    lines.append(summary_line(result))
+    return "\n".join(lines) + "\n"
+
+
 def render_sarif(result: ScanResult) -> str:
     index = {rule.info.id: i for i, rule in enumerate(RULES)}
     rules = [

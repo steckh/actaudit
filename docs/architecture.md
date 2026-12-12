@@ -25,6 +25,8 @@ flowchart LR
 |--------|----------------|
 | `yamlio.py` | Loads YAML in round-trip mode, keeping the line and column of every key and value, and classifies files as workflows or composite actions. YAML 1.2 keeps `on:` a string, not `True`. |
 | `credentials.py` | Recognises hardcoded credentials (for AA010) and masks them in every line actaudit quotes from a scanned file (`Document.quote`), so reports, logs and SARIF uploads never repeat one in full. |
+| `guards.py` | Reads `if:` conditions for guards that keep fork pull requests out of a job (`head.repo.full_name == github.repository` or a literal `owner/repo`, fork flags), looking only at top-level `&&` parts, so `a \|\| guard` doesn't count. |
+| `jscontext.py` | Finds where each `${{ }}` sits in a JavaScript snippet (code, string, template literal, comment), so a JSON value used as code is recognised as inert. |
 | `workflow.py` | Typed views: `Job`, `Step`, `UsesRef` (local, docker or remote, with owner, repo, path and ref), triggers, declared inputs. |
 | `expressions.py` | Finds `${{ }}` in text (respecting `}}` inside string literals), tokenizes and parses expressions with a Pratt parser, and evaluates their taint over the syntax tree. |
 | `taint.py` | The catalog of attacker-controlled contexts (`github.event.issue.title`, `github.head_ref`, ...), which events fill each one, and how a set of triggers turns a taint into a severity and confidence. |
@@ -39,6 +41,7 @@ flowchart LR
 | `fix.py` | `actaudit fix`: shell-aware rewriting of AA001 findings, with verification. |
 | `benchmark.py` | Scores the analyzer against the annotated fixture corpus in `tests/fixtures/`. |
 | `banner.py` | `actaudit banner`: the eye as terminal pixel art (24-bit colour, two pixels per cell), an ASCII fallback, and the animated SVG at the top of the README. |
+| `config.py` | Finds and validates `.github/actaudit.yml`, and turns it into scan settings and per-file suppressions. |
 
 ## The analysis
 
