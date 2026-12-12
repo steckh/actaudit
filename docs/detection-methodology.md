@@ -70,7 +70,7 @@ Findings are classed as **data-flow** (high confidence, at least medium severity
 
 ## 6. Measuring accuracy
 
-`tests/fixtures/` holds 71 annotated cases in three groups:
+`tests/fixtures/` holds 77 annotated cases in three groups:
 
 * `vulnerable/`: each case contains a real vulnerability pattern, annotated with the expected rule and severity
   (`# expect: AA001/critical`, or `# expect-line: 14 AA001/critical` for a specific line);

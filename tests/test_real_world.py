@@ -152,10 +152,18 @@ def test_quoted_heredoc_in_powershell_is_not_trusted(repo):
     ("github.event.workflow_run.head_repository.full_name == github.repository", True),
     ("!github.event.pull_request.head.repo.fork", True),
     ("github.event.pull_request.head.repo.fork == false", True),
+    # The workflow only runs on pull_request_target, so the `push` branch of the `||` never applies.
+    ("github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository", True),
+    ("github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.fork == false", True),
     # Either side of `||` may hold alone, so neither guards anything.
-    ("github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository", False),
+    ("github.event_name == 'pull_request_target' || github.event.pull_request.head.repo.fork == false", False),
+    ("github.actor == 'octocat' || github.event.pull_request.head.repo.full_name == github.repository", False),
     ("github.event.pull_request.head.repo.full_name != github.repository", False),
-    ("github.event.pull_request.head.repo.full_name == 'not a repo name'", False),
+    ("github.event.pull_request.head.repo.full_name == 'not a repo name'", True),  # never true for a fork
+    ("github.event.pull_request.user.login == 'dependabot[bot]'", True),  # Dependabot's PRs come from own branches
+    ("github.actor == 'dependabot[bot]'", False),  # the actor isn't the PR's author
+    ("github.event.pull_request.merged", False),  # a maintainer merged it, but it may be an outsider's PR
+    ("!contains(github.event.pull_request.head.repo.full_name, '/')", False),
     ("github.repository == 'octo/repo'", False),  # only stops the workflow running in forks
     ("contains(github.event.pull_request.labels.*.name, 'safe')", False),
 ])
@@ -184,7 +192,7 @@ _SAME_REPO_JOB = """
         steps:
           - uses: actions/checkout@v4
             with:
-              ref: ${{ github.event.pull_request.head.ref }}
+              ref: ${{ github.event.pull_request.head.sha }}
           - run: |
               make tidy
               git push origin HEAD:${{ github.event.pull_request.head.ref }}

@@ -17,8 +17,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import Any
 
 from .expressions import expression_taint, find_expressions
+from .guards import link_entry_gates
 from .taint import DIFF_EVENTS, EMPTY, Taint, Trust, catalog_taints, through, union
 from .workflow import (
     Job,
@@ -126,6 +128,8 @@ class CallSite:
     inputs: TaintMap
     triggers: frozenset[str] | None
     origin: str  # "path/to/caller.yml:12"
+    job: str | None = None  # the calling job's id
+    step: int | None = None  # the calling step's index, for a composite action used by a step
 
 
 @dataclass(eq=False)
@@ -145,6 +149,7 @@ class Analysis:
     # Its only privileged trigger is `pull_request_target: {types: [labeled]}`, directly or through every caller:
     # it runs once someone with triage access adds a label, on the commit they looked at.
     label_gated: bool = False
+    gates: Any = field(default=None, repr=False)  # guards.Gates, built on first use
 
     @property
     def upstream_trusted(self) -> bool:
@@ -307,7 +312,8 @@ def resolve_local(doc: Document, uses: str | None) -> Path | None:
         return None
 
 
-def _record_call(analysis: Analysis, uses: str | None, with_: dict, scope: Scope, line: int) -> CallSite | None:
+def _record_call(analysis: Analysis, uses: str | None, with_: dict, scope: Scope, line: int,
+                 job: str | None = None, step: int | None = None) -> CallSite | None:
     target = analysis.resolver(analysis.doc, uses)
     if target is None:
         return None
@@ -316,7 +322,7 @@ def _record_call(analysis: Analysis, uses: str | None, with_: dict, scope: Scope
         found = scope.text(as_text(value))
         if found:
             inputs[str(key).lower()] = found
-    call = CallSite(target, inputs, analysis.triggers, f"{analysis.doc.display}:{line}")
+    call = CallSite(target, inputs, analysis.triggers, f"{analysis.doc.display}:{line}", job, step)
     analysis.calls.append(call)
     return call
 
@@ -388,7 +394,7 @@ def analyze_document(doc: Document, seeds: TaintMap | None = None,
         analysis.job_scopes[job.id] = scope
 
         if job.uses:
-            call = _record_call(analysis, job.uses, job.with_, scope, job.position("uses")[0])
+            call = _record_call(analysis, job.uses, job.with_, scope, job.position("uses")[0], job.id)
             job_outputs[job.id.lower()] = _returned(call, imports, f"needs.{job.id}.outputs.{{name}}", triggers)
             jobs_context[job.id.lower()] = _returned(call, imports, f"jobs.{job.id}.outputs.{{name}}", triggers)
             continue
@@ -408,7 +414,8 @@ def analyze_document(doc: Document, seeds: TaintMap | None = None,
 
             step_outputs, env_writes = _step_effects(step, step_scope)
             if step.uses:
-                call = _record_call(analysis, step.uses, step.with_, step_scope, step.position("uses")[0])
+                call = _record_call(analysis, step.uses, step.with_, step_scope, step.position("uses")[0],
+                                    job.id, step.index)
                 label = step.id or f"#{step.index + 1}"
                 for name, found in _returned(call, imports, f"steps.{label}.outputs.{{name}}", triggers).items():
                     step_outputs = {**step_outputs, name: step_outputs.get(name, EMPTY) | found}
@@ -558,4 +565,5 @@ def analyze_all(docs: list[Document], max_rounds: int = 8, resolver: Resolver | 
         seeds, caller_triggers, exports = frozen_seeds, new_triggers, new_exports
     _link_upstream(analyses)
     _link_label_gates(analyses)
+    link_entry_gates(analyses)
     return analyses

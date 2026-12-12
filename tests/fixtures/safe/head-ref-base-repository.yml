@@ -1,0 +1,13 @@
+# A branch name is looked up in this repository, which has no branches of forks.
+on: pull_request_target
+permissions:
+  contents: read
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.head_ref }}
+          persist-credentials: false
+      - run: npm ci && npm run format

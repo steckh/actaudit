@@ -39,6 +39,7 @@ def test_vulnerable_lab_expected_findings():
         ("issue-triage.yml", "AA006", "medium"): 1,
         ("pr-preview.yml", "AA001", "critical"): 1,
         ("pr-preview.yml", "AA002", "critical"): 1,
+        ("pr-preview.yml", "AA014", "medium"): 1,  # `cache-mode: write` undoes the read-only default
         ("publish.yml", "AA014", "high"): 1,  # raised from medium: pr-preview.yml is the entry point
         ("publish.yml", "AA015", "low"): 1,
         ("release.yml", "AA001", "high"): 2,

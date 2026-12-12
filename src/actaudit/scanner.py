@@ -5,9 +5,13 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterable
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatch
 from pathlib import Path
+from pickle import PicklingError
+from typing import Any
 
 from .analysis import Analysis, analyze_all
 from .baseline import BaselineDiff, BaselineEntry, compare
@@ -15,6 +19,7 @@ from .config import Suppression
 from .models import Category, Confidence, Finding, Location, Severity
 from .resolve import DependencyResolver
 from .rules import RULES, Options
+from .rules.untrusted_checkout import LOW_VALUE_NOTE
 from .yamlio import ACTION_FILENAMES, Document, LoadError, classify, load_yaml
 
 SKIP_DIRS = frozenset({
@@ -109,12 +114,49 @@ def _dedupe(findings: Iterable[Finding]) -> list[Finding]:
     return list(best.values())
 
 
+# Parsing is pure Python and dominates the run time on big repositories (some keep megabytes of generated
+# workflows): past this many bytes, files are parsed in worker processes.
+PARALLEL_BYTES = 4 * 1024 * 1024
+
+
+def _parse_one(path: Path) -> tuple[Any, list[str]] | LoadError | None:
+    """`load_yaml(path)`; None for a file that can't be a workflow or action, which isn't parsed at all."""
+    if not _looks_relevant(path):
+        try:
+            with path.open("rb") as handle:
+                if b"jobs" not in handle.read():
+                    return None  # no `jobs:` key: neither a workflow nor (by its name) an action
+        except OSError:
+            pass  # load_yaml reports it
+    try:
+        return load_yaml(path)
+    except LoadError as exc:
+        return exc
+
+
+def _parse_all(paths: list[Path]) -> list[tuple[Any, list[str]] | LoadError | None]:
+    """`load_yaml` for each path, in parallel when there is enough to parse; errors are returned, not raised."""
+    try:
+        size = sum(p.stat().st_size for p in paths)
+    except OSError:
+        size = 0
+    workers = min(os.cpu_count() or 1, 8, len(paths))
+    if size >= PARALLEL_BYTES and workers > 1 and os.environ.get("ACTAUDIT_SERIAL") != "1":
+        try:
+            with ProcessPoolExecutor(workers) as pool:
+                return list(pool.map(_parse_one, paths, chunksize=max(1, len(paths) // (workers * 4))))
+        except (OSError, BrokenProcessPool, PicklingError, RuntimeError):
+            pass  # no worker processes here (sandbox, frozen interpreter): parse in this one
+    return [_parse_one(p) for p in paths]
+
+
 def load_documents(targets: Iterable[Path], *, excludes: Iterable[str] = (), display_base: Path | None = None,
                    repository: str | None = None) -> tuple[list[Document], list[str]]:
     documents: list[Document] = []
     repositories: dict[Path, str | None] = {}
     errors: list[str] = []
     seen: set[Path] = set()
+    wanted: list[tuple[Path, str, bool]] = []  # (file, display path, named on the command line)
     for target in targets:
         if not target.exists():
             errors.append(f"{target}: no such file or directory")
@@ -128,19 +170,27 @@ def load_documents(targets: Iterable[Path], *, excludes: Iterable[str] = (), dis
             display = _display(resolved, base)
             if any(fnmatch(display, pattern) for pattern in excludes):
                 continue
-            try:
-                data, lines = load_yaml(resolved)
-            except LoadError as exc:
-                if _looks_relevant(resolved) or target.is_file():
-                    errors.append(f"{display}: {exc}")
-                continue
-            kind = classify(resolved, data)
-            if kind is None:
-                continue
-            root = find_repo_root(resolved.parent)
-            if root not in repositories:
-                repositories[root] = repository or git_repository(root)
-            documents.append(Document(resolved, display, kind, data, lines, root, repositories[root]))
+            wanted.append((resolved, display, target.is_file()))
+    parsed = _parse_all([file for file, _, _ in wanted])
+    for (resolved, display, named), result in zip(wanted, parsed, strict=True):
+        if result is None:
+            if named:
+                errors.append(f"{display}: not a GitHub Actions workflow or action")
+            continue
+        if isinstance(result, LoadError):
+            if _looks_relevant(resolved) or named:
+                errors.append(f"{display}: {result}")
+            continue
+        data, lines = result
+        kind = classify(resolved, data)
+        if kind is None:
+            if named:
+                errors.append(f"{display}: not a GitHub Actions workflow or action")
+            continue
+        root = find_repo_root(resolved.parent)
+        if root not in repositories:
+            repositories[root] = repository or git_repository(root)
+        documents.append(Document(resolved, display, kind, data, lines, root, repositories[root]))
     return documents, errors
 
 
@@ -207,12 +257,15 @@ def _correlate(finding: Finding, findings: list[Finding]) -> Finding:
 
     A cache restored by a release job (AA014) is only a theoretical risk on its own; it becomes a concrete path
     when the same repository has a way for outsiders to run code in a default-branch workflow (a critical AA001
-    or AA002 finding), because that code can write the cache the release restores.
+    or AA002 finding) whose cache is writable, because that code can write the cache the release restores. On
+    github.com `pull_request_target` and `issue_comment` runs get a read-only cache unless `cache-mode:` grants
+    more, so most such entry points no longer qualify.
     """
-    if finding.rule_id != "AA014":
-        return finding
+    if finding.rule_id != "AA014" or "restores a cache" not in finding.message:
+        return finding  # only a cache restore is poisoned through the entry point
     entry = next((f for f in sorted(findings, key=Finding.sort_key)
-                  if f.rule_id in ("AA001", "AA002") and f.severity is Severity.CRITICAL), None)
+                  if f.rule_id in ("AA001", "AA002") and f.cache_writer and (f.severity is Severity.CRITICAL or (
+                      f.severity is Severity.HIGH and LOW_VALUE_NOTE in f.details))), None)
     if entry is None:
         return finding
     where = f"{entry.location.path}:{entry.location.line}"

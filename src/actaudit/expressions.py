@@ -33,6 +33,17 @@ class Embedded:
 
 def find_expressions(text: str) -> list[Embedded]:
     """Every `${{ ... }}` in `text`, honouring `}}` that appears inside quoted strings."""
+    if "${{" not in text:
+        return []
+    return list(_find_expressions(text))
+
+
+@lru_cache(maxsize=8192)
+def _find_expressions(text: str) -> tuple[Embedded, ...]:
+    return tuple(_scan_expressions(text))
+
+
+def _scan_expressions(text: str) -> list[Embedded]:
     found: list[Embedded] = []
     position = 0
     while True:

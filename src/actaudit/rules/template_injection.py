@@ -46,6 +46,8 @@ def _inert(parent: dict, key: str, kind: str, step: Step) -> set[int]:
     """
     script = parent[key]
     spans = find_expressions(script)
+    if not any(_json_encoded(e, step) for e in spans):
+        return set()  # nothing to prove inert: skip working out the quoting contexts
     if kind.startswith("JavaScript"):
         contexts, safe = js_contexts(script, spans), CODE
     else:

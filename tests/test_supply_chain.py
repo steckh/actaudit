@@ -85,7 +85,7 @@ RELEASE = """
 
 def test_release_job_restoring_a_cache(repo):
     repo.workflow(RELEASE.format(cache="npm"), name="release.yml")
-    [finding] = repo.findings("AA014")
+    [finding] = release_findings(repo)
     assert finding.severity is Severity.MEDIUM and finding.confidence is Confidence.MEDIUM
     assert finding.category is Category.CONFIGURATION
     assert finding.location.line == 8
@@ -134,8 +134,13 @@ def test_ci_job_with_a_cache_is_not_reported(repo):
     assert repo.findings("AA014") == []
 
 
+def release_findings(repo):
+    return [f for f in repo.findings("AA014") if f.location.path.endswith("release.yml")]
+
+
 PR_TARGET_BUILD = """
     on: pull_request_target
+    cache-mode: write
     jobs:
       preview:
         runs-on: ubuntu-latest
@@ -150,7 +155,7 @@ PR_TARGET_BUILD = """
 def test_escalated_when_an_outsider_can_run_code_on_the_default_branch(repo):
     repo.workflow(RELEASE.format(cache="npm"), name="release.yml")
     repo.workflow(PR_TARGET_BUILD, name="preview.yml")
-    [finding] = repo.findings("AA014")
+    [finding] = release_findings(repo)
     assert finding.severity is Severity.HIGH and finding.confidence is Confidence.HIGH
     assert finding.category is Category.DATA_FLOW
     assert any(d.startswith("entry point: AA002 untrusted-checkout at .github/workflows/preview.yml:") for d in
@@ -165,7 +170,7 @@ def test_not_escalated_when_the_entry_point_is_suppressed(repo):
         "ref: ${{ github.event.pull_request.head.sha }}",
         "ref: ${{ github.event.pull_request.head.sha }}  # actaudit: ignore[AA002]",
     ).replace("npm run build", "npm run build  # actaudit: ignore[AA002]"), name="preview.yml")
-    [finding] = repo.findings("AA014")
+    [finding] = release_findings(repo)
     assert finding.severity is Severity.MEDIUM
 
 
@@ -179,5 +184,48 @@ def test_not_escalated_by_a_lesser_finding(repo):
             steps:
               - run: echo "${{ inputs.name }}"
     """, name="manual.yml")
+    [finding] = release_findings(repo)
+    assert finding.severity is Severity.MEDIUM
+
+
+def test_read_only_cache_is_not_an_entry_point(repo):
+    # github.com gives pull_request_target runs a read-only cache unless `cache-mode:` says otherwise.
+    repo.workflow(RELEASE.format(cache="npm"), name="release.yml")
+    repo.workflow(PR_TARGET_BUILD.replace("    cache-mode: write\n", ""), name="preview.yml")
+    [finding] = release_findings(repo)
+    assert finding.severity is Severity.MEDIUM
+
+
+def test_job_level_cache_mode_overrides_the_workflow(repo):
+    repo.workflow(RELEASE.format(cache="npm"), name="release.yml")
+    repo.workflow(PR_TARGET_BUILD.replace("    cache-mode: write\n", "").replace(
+        "runs-on: ubuntu-latest", "runs-on: ubuntu-latest\n        cache-mode: write"), name="preview.yml")
+    [finding] = release_findings(repo)
+    assert finding.severity is Severity.HIGH
+
+
+@pytest.mark.parametrize("mode", ["none", "write-only"])
+def test_release_job_that_never_restores(repo, mode):
+    release = RELEASE.format(cache="npm").replace("    jobs:", f"    cache-mode: {mode}\n    jobs:", 1)
+    repo.workflow(release, name="release.yml")
+    assert repo.findings("AA014") == []
+
+
+def test_cache_write_mode_for_untrusted_events(repo):
+    repo.workflow(PR_TARGET_BUILD, name="preview.yml")
     [finding] = repo.findings("AA014")
     assert finding.severity is Severity.MEDIUM
+    assert finding.location.line == 2
+    assert "`pull_request_target`" in finding.message
+
+
+def test_cache_write_mode_for_trusted_events_is_fine(repo):
+    repo.workflow(PR_TARGET_BUILD.replace("on: pull_request_target", "on: push"), name="preview.yml")
+    assert repo.findings("AA014") == []
+
+
+def test_cache_write_mode_for_own_branches_only(repo):
+    repo.workflow(PR_TARGET_BUILD.replace(
+        "runs-on: ubuntu-latest", "if: github.event.pull_request.head.repo.full_name == github.repository\n"
+        "        runs-on: ubuntu-latest"), name="preview.yml")
+    assert repo.findings("AA014") == []

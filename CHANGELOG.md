@@ -39,13 +39,37 @@ and the project uses [semantic versioning](https://semver.org/).
   them runs for pull requests, the run can't come from a fork.
 * Label-only `pull_request_target` triggers (`types: [labeled]`) are recognised as a maintainer gate, also through
   reusable-workflow calls; so are team-membership and permission checks before a checkout.
+* **Gate analysis** (`guards.py`): who can reach a job or step is now worked out by evaluating `if:` conditions
+  with three-valued logic, per triggering event, both for an outsider acting alone and for a maintainer acting on
+  an outsider's pull request. It follows `needs:` chains, jobs that only run when a permission check passes
+  (`authorize` jobs, also in a caller of a reusable workflow), guard steps that fail the job for forks or for users
+  outside an allow-list, the implied `success()`, and `if: false` jobs (now skipped). A same-repository gate lowers
+  data-flow findings to low and drops pull request checkouts; a maintainer gate lowers them one level and names
+  the gate.
+* **Actions cache modes**: GitHub's read-only cache for events anyone can trigger (June 2026) and the `cache-mode`
+  key (September 2026) are modelled. AA014 reports `cache-mode: write` or `write-only` in workflows outsiders can
+  trigger, skips jobs with `cache-mode: none`, and only links a cache restore to an entry point that can still
+  write the cache.
+* **`actaudit init`** writes a commented `.github/actaudit.yml` with suggestions from a first scan (test-data
+  directories to exclude, the repository owner to trust), and with `--workflow` a CI workflow that checks every
+  pull request. Existing files are kept unless `--force`.
+* **Friendlier output**: after a text report, a few next steps (the rule to read first, `actaudit fix` when it
+  applies, a baseline for repositories with many findings); `-f compact` prints one `path:line:col` line per
+  finding; `actaudit explain` wraps to the terminal; a mistyped command (`actaudit scna`) suggests the right one
+  instead of scanning a path that doesn't exist; a file that isn't a workflow or action says so.
+* `uses: $/path` (self-repository actions, July 2026) is understood: it loads the action from the workflow's own
+  commit, so it doesn't run pull request code by itself; AA002 suggests it in place of `./path` after a checkout.
+* Large repositories are parsed in parallel (`ACTAUDIT_SERIAL=1` turns that off), and expression scanning and the
+  credential check are cached or pre-filtered: the largest repository tested (83 MB of workflows) went from
+  195 to about 50 seconds with identical findings.
+* Workflow-level `env:` secrets count toward a job's impact.
 * Fuzz tests for the expression parser, the shell and JavaScript context scanners, and the whole pipeline on
   mutated workflows (`ACTAUDIT_FUZZ=N` runs N times more cases).
 * PyPI metadata: project links, Python version classifiers, and README links made absolute for PyPI.
 * `actaudit banner`: a giant watching eye over the name, as animated 24-bit terminal art with a plain ASCII
   fallback; `--svg` writes the animated SVG shown in the README.
 * Taint now flows back out of composite actions and reusable workflows through their outputs, per caller.
-* An annotated fixture corpus (71 cases) and `python -m actaudit.benchmark` for precision and recall per rule.
+* An annotated fixture corpus (77 cases) and `python -m actaudit.benchmark` for precision and recall per rule.
 * Documentation: architecture, threat model, detection methodology, limitations, research notes; `SECURITY.md`,
   `CONTRIBUTING.md`, issue and pull request templates.
 * CI: coverage, benchmark summary, dependency audit, CodeQL, self-audit with an HTML report, and a release workflow
@@ -74,6 +98,15 @@ False positives found by scanning real projects, each with a regression test:
   `||` no longer counts as a guard), JSON used as JavaScript code or inside a quoted heredoc, outputs of
   changed-files actions that hold no file names, `git fetch` without a checkout, pull request code checked out into
   a subdirectory that nothing runs, and test jobs on tags that can't publish (AA014).
+* A third validation round on 203 more projects (5,085 workflow files, no crashes) took critical findings from 45
+  to 0 and high from 205 to 161 by fixing these false positives: guard steps and authorization jobs that keep
+  outsiders out, `event_name != 'workflow_run' || same-repo` conditions, checkouts of a branch name (which resolve
+  in the base repository, never the fork), SHA checkouts after `merged == true`, outside scripts run from a pull
+  request directory, `if: false` jobs, artifact downloads in jobs that only run for the repository's own
+  branches (AA003). A guard step only counts when its comparison is what fails the job, and shell variables
+  are matched case-sensitively, so decoy checks don't hide a finding.
+* Jobs with a read-only token and no secrets that check out pull request code are high, not critical, with a note
+  on what the code can still reach (runner, outputs, artifacts, a writable cache).
 * `gh pr checkout N && make` on one line is now seen as running the checkout (it was medium, now critical).
 * The message for critical injections no longer claims the token can write when `permissions:` limits it.
 * The dependency audit in CI checks the installed dependencies themselves, instead of failing on actaudit not

@@ -25,7 +25,7 @@ flowchart LR
 |--------|----------------|
 | `yamlio.py` | Loads YAML in round-trip mode, keeping the line and column of every key and value, and classifies files as workflows or composite actions. YAML 1.2 keeps `on:` a string, not `True`. |
 | `credentials.py` | Recognises hardcoded credentials (for AA010) and masks them in every line actaudit quotes from a scanned file (`Document.quote`), so reports, logs and SARIF uploads never repeat one in full. |
-| `guards.py` | Reads `if:` conditions for guards that keep fork pull requests out of a job (`head.repo.full_name == github.repository` or a literal `owner/repo`, fork flags), looking only at top-level `&&` parts, so `a \|\| guard` doesn't count. |
+| `guards.py` | Decides who can reach a job or step. It evaluates `if:` conditions with three-valued logic (true, false, unknown) in two worlds, an outsider acting alone and a maintainer acting on an outsider's pull request, once per event that can trigger the workflow. It adds the implied `success()`, follows `needs:` chains (including jobs that only run when a permission check passes), recognises guard steps that fail the job for forks or for users without write access, and inherits gates from every caller of a reusable workflow or composite action. The result is a `Gate`: same-repository only (outsiders never get in), maintainer (an outsider can't start it alone), or none. |
 | `jscontext.py` | Finds where each `${{ }}` sits in a JavaScript snippet (code, string, template literal, comment), so a JSON value used as code is recognised as inert. |
 | `workflow.py` | Typed views: `Job`, `Step`, `UsesRef` (local, docker or remote, with owner, repo, path and ref), triggers, declared inputs. |
 | `expressions.py` | Finds `${{ }}` in text (respecting `}}` inside string literals), tokenizes and parses expressions with a Pratt parser, and evaluates their taint over the syntax tree. |
@@ -35,7 +35,8 @@ flowchart LR
 | `rules/` | One module per rule. A rule receives an `Analysis` and yields `Finding`s; it never re-parses anything. |
 | `resolve.py` / `remote.py` | Optional, read-only download of third-party `action.yml` files and reusable workflows, with a cache, ref validation and limits; tag verification for `@sha # vX` comments. |
 | `scanner.py` | Discovery, running rules, re-homing findings from third-party files to your `uses:` line, inline suppressions, deduplication, cross-file correlation and baseline comparison. |
-| `reporting.py` | Text (with threat paths), JSON and SARIF 2.1.0 output, and the Markdown rule reference. |
+| `reporting.py` | Text (with threat paths and next-step hints), compact, JSON, SARIF 2.1.0 and GitHub annotation output, and the Markdown rule reference. |
+| `init.py` | `actaudit init`: a commented starter config with suggestions from a scan, and an optional CI workflow. |
 | `posture.py`, `score.py`, `html_report.py` | The HTML report: entry points, permissions, runners, secrets and pinning; the optional score; threat-path diagrams. |
 | `baseline.py` | Fingerprint-based comparison with an earlier JSON report (`--baseline`, `compare`). |
 | `fix.py` | `actaudit fix`: shell-aware rewriting of AA001 findings, with verification. |

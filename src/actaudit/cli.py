@@ -1,8 +1,9 @@
-"""Command-line interface: `actaudit scan`, `report`, `fix`, `compare`, `rules`, `explain` and `banner`."""
+"""Command-line interface: `actaudit scan`, `report`, `fix`, `compare`, `init`, `rules`, `explain` and `banner`."""
 
 from __future__ import annotations
 
 import argparse
+import difflib
 import os
 import shutil
 import sys
@@ -16,9 +17,11 @@ from .baseline import BaselineError, compare_reports, load_baseline
 from .config import Config, ConfigError, find_config, load_config
 from .fix import plan_fixes, write_fixes
 from .html_report import render_html
+from .init import initialize
 from .models import Severity
 from .remote import RemoteError, fetch_repository
 from .reporting import (
+    render_compact,
     render_github,
     render_json,
     render_rule,
@@ -34,7 +37,7 @@ from .rules import Options, find_rule
 from .scanner import scan
 from .score import compute_score, parse_weights
 
-COMMANDS = ("scan", "report", "fix", "compare", "rules", "explain", "banner")
+COMMANDS = ("scan", "report", "fix", "compare", "init", "rules", "explain", "banner")
 EXIT_OK, EXIT_FINDINGS, EXIT_ERROR = 0, 1, 2
 
 
@@ -62,7 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
 
     scan_cmd = commands.add_parser("scan", help="scan workflow and composite action files (default)")
-    _add_scan_options(scan_cmd, formats=("text", "json", "sarif", "html", "github"), default_format="text",
+    _add_scan_options(scan_cmd, formats=("text", "compact", "json", "sarif", "html", "github"), default_format="text",
                       output=None, score=False)
     report_cmd = commands.add_parser(
         "report", help="write an HTML report: posture overview, threat paths, findings and score",
@@ -89,6 +92,17 @@ def build_parser() -> argparse.ArgumentParser:
     compare_cmd.add_argument("new", type=Path, help="the later report")
     compare_cmd.add_argument("--fail-on", type=_fail_on, default=Severity.HIGH, metavar="LEVEL",
                              help="exit with status 1 if a new or worsened finding is at least LEVEL (default: high)")
+
+    init_cmd = commands.add_parser(
+        "init", help="set up actaudit in a repository: a config file and, with --workflow, a CI workflow",
+        description="Write .github/actaudit.yml with the default settings, commented, plus suggestions from a scan "
+                    "of the repository (test data to exclude, your organization to trust). With --workflow, also "
+                    "write .github/workflows/actaudit.yml, which runs actaudit on pushes and pull requests and "
+                    "uploads the results to code scanning. Existing files are left alone unless --force is given.")
+    init_cmd.add_argument("path", nargs="?", default=".", metavar="PATH",
+                          help="the repository (default: the current directory)")
+    init_cmd.add_argument("--workflow", action="store_true", help="also write a workflow that runs actaudit in CI")
+    init_cmd.add_argument("--force", action="store_true", help="overwrite files that already exist")
 
     rules_cmd = commands.add_parser("rules", help="list the rules")
     rules_cmd.add_argument("--markdown", action="store_true", help="print the full rule reference as Markdown")
@@ -122,7 +136,10 @@ def _add_scan_options(scan_cmd: argparse.ArgumentParser, *, formats: tuple[str, 
                           help="files or directories to scan (default: the current directory)")
     scan_cmd.add_argument("--repo", metavar="OWNER/REPO[@REF]",
                           help="download and scan a public GitHub repository's workflows (read-only)")
-    scan_cmd.add_argument("-f", "--format", choices=formats, default=default_format)
+    scan_cmd.add_argument("-f", "--format", choices=formats, default=default_format,
+                          help="text (default for scan): findings with code and fix; compact: one line each; json; "
+                               "sarif (code scanning); html; github (pull request annotations)"
+                          if len(formats) > 1 else argparse.SUPPRESS)
     scan_cmd.add_argument("-o", "--output", metavar="FILE", default=output,
                           help=f"write the report to FILE (default: {output or 'stdout'})")
     scored = scan_cmd.add_mutually_exclusive_group()
@@ -167,7 +184,7 @@ def _add_scan_options(scan_cmd: argparse.ArgumentParser, *, formats: tuple[str, 
 
 
 def _use_color(args: argparse.Namespace) -> bool:
-    if args.no_color or getattr(args, "output", None) or getattr(args, "format", "text") != "text" or \
+    if args.no_color or getattr(args, "output", None) or getattr(args, "format", "text") not in ("text", "compact") or \
             os.environ.get("NO_COLOR"):
         return False
     if os.environ.get("FORCE_COLOR"):
@@ -283,9 +300,12 @@ def _run_scan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         report = render_html(result, target=target, score=score)
     elif args.format == "github":
         report = render_github(result)
+    elif args.format == "compact":
+        report = render_compact(result, color=_use_color(args))
     else:
         width = min(shutil.get_terminal_size((100, 24)).columns, 120)
-        report = render_text(result, color=_use_color(args), width=width, score=score)
+        report = render_text(result, color=_use_color(args), width=width, score=score,
+                             hints=not args.output and args.command == "scan")
 
     if args.output:
         Path(args.output).write_text(report, encoding="utf-8")
@@ -375,8 +395,52 @@ def _run_fix(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _run_init(args: argparse.Namespace) -> int:
+    target = Path(args.path)
+    if not target.is_dir():
+        print(f"actaudit: {args.path}: not a directory", file=sys.stderr)
+        return EXIT_ERROR
+    done = initialize(target, workflow=args.workflow, force=args.force, result=scan([target]))
+    for path in done.written:
+        print(f"Wrote {path}")
+    for path in done.skipped:
+        print(f"Kept {path}: it already exists (--force replaces it)")
+    try:  # what `actaudit` will now report, with the settings just written
+        config = load_config(find_config([target]) or done.root / ".github" / "actaudit.yml")
+    except ConfigError as exc:
+        print(f"actaudit: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    result = scan([target], min_severity=config.min_severity or Severity.LOW, ignore=config.ignored_rules,
+                  excludes=config.excludes, suppressions=config.suppressions,
+                  options=Options(trusted_owners=frozenset(o.lower() for o in config.trusted_owners)))
+    print(summary_line(result))
+    print()
+    if result.findings:
+        print("Next: run `actaudit` to see the findings, `actaudit explain RULE` to read about one.")
+    if done.written and any(p.endswith("actaudit.yml") and "workflows" in p for p in done.written):
+        print("Commit .github/workflows/actaudit.yml to check every pull request. Code scanning results need the "
+              "repository to be public or to have GitHub Advanced Security; the pull request annotations work "
+              "everywhere.")
+    elif not args.workflow:
+        print("To check every pull request in CI, run `actaudit init --workflow`.")
+    return EXIT_OK
+
+
+def _command_typo(argv: list[str]) -> str | None:
+    """`actaudit scna`: a word that isn't a file and looks like a command is a typo, not a path to scan."""
+    if not argv or argv[0].startswith("-") or argv[0] in COMMANDS or Path(argv[0]).exists():
+        return None
+    match = difflib.get_close_matches(argv[0].lower(), COMMANDS, n=1, cutoff=0.6)
+    return match[0] if match else None
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    typo = _command_typo(argv)
+    if typo is not None:
+        print(f"actaudit: unknown command {argv[0]!r}; did you mean `actaudit {typo}`? (`actaudit --help` lists "
+              "the commands)", file=sys.stderr)
+        return EXIT_ERROR
     if not argv or (argv[0] not in COMMANDS and argv[0] not in ("-h", "--help", "--version")):
         argv.insert(0, "scan")
     if hasattr(sys.stdout, "reconfigure"):
@@ -391,7 +455,7 @@ def main(argv: list[str] | None = None) -> int:
         rule = find_rule(args.rule)
         if rule is None:
             parser.error(f"unknown rule {args.rule!r}; see `actaudit rules`")
-        sys.stdout.write(render_rule(rule))
+        sys.stdout.write(render_rule(rule, width=min(shutil.get_terminal_size((100, 24)).columns, 100) - 1))
         return EXIT_OK
     if args.command == "banner":
         if args.svg:
@@ -403,4 +467,6 @@ def main(argv: list[str] | None = None) -> int:
         return _run_compare(args)
     if args.command == "fix":
         return _run_fix(args)
+    if args.command == "init":
+        return _run_init(args)
     return _run_scan(args, parser)

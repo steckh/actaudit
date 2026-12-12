@@ -5,12 +5,14 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
-from ..analysis import Analysis
+from ..analysis import Analysis, resolve_local
 from ..expressions import find_expressions
-from ..guards import same_repo_guard
-from ..impact import job_impact
+from ..guards import OUTSIDER_EVENTS, SAME_REPO, gate
+from ..impact import cache_writable, job_impact
 from ..models import Category, Confidence, Finding, Location, Severity
 from ..taint import FORK_RESTRICTED, Exposure, Taint, Trust, describe, flow_confidence, flow_path, rank
 from ..workflow import Job, Step
@@ -46,7 +48,8 @@ class Rule:
     def finding(self, doc: Document, position: tuple[int, int], severity: Severity, message: str,
                 details: Iterable[str] = (), *, confidence: Confidence = Confidence.HIGH,
                 confidence_reason: str = "", data_flow: bool = False, flow: Iterable[str] = (),
-                impact: Iterable[str] = (), origins: Iterable[str] = (), hint: str | None = None) -> Finding:
+                impact: Iterable[str] = (), origins: Iterable[str] = (), hint: str | None = None,
+                cache_writer: bool = False) -> Finding:
         """Build a finding. `data_flow` marks findings about attacker-controlled data or code reaching something
         dangerous; they count as confirmed only when confidence is high and an attacker can reach them."""
         line, column = position
@@ -73,25 +76,37 @@ class Rule:
             impact=list(impact),
             confidence_reason=confidence_reason,
             origins=list(origins),
+            cache_writer=cache_writer,
         )
 
     @staticmethod
     def exposures(taints: Iterable[Taint], analysis: Analysis, job: Job | None,
                   step: Step | None = None) -> list[Exposure]:
-        """`rank(taints)`, but outsiders' input counts as a collaborator's when the job's (and step's) `if:` only
-        lets pull requests from this repository's own branches through: their authors have write access."""
+        """`rank(taints)`, adjusted for what keeps outsiders out of the job or step (see guards.py):
+
+        * only the repository's own branches get through (a same-repository `if:`, a step that stops fork pull
+          requests, a gating job): outsiders' input counts as a collaborator's, LOW;
+        * a maintainer must act first (a permission check, a label, an allow-list): one level lower.
+        """
         ranked = rank(taints, analysis.triggers)
-        conditions = (job.condition if job is not None else None, step.condition if step is not None else None)
-        if not same_repo_guard(*conditions, triggers=analysis.triggers):
+        found = gate(analysis, job, step)
+        if found is None or not any(e.taint.trust is Trust.EXTERNAL for e in ranked):
             return ranked
-        lowered = [
-            Exposure(min(e.severity, Severity.LOW),
-                     "Only pull requests from this repository's own branches reach it (the `if:` checks the head "
-                     "repository), so it is set by someone with write access", e.taint)
-            if e.taint.trust is Trust.EXTERNAL else e
-            for e in ranked
-        ]
-        return sorted(lowered, key=lambda e: (-int(e.severity), e.taint.flow))
+        adjusted = []
+        for exposure in ranked:
+            if exposure.taint.trust is not Trust.EXTERNAL:
+                adjusted.append(exposure)
+            elif found.kind == SAME_REPO:
+                adjusted.append(Exposure(
+                    min(exposure.severity, Severity.LOW),
+                    f"Outsiders' pull requests don't reach it ({found.reason}), so it is set by someone with write "
+                    "access", exposure.taint))
+            else:
+                adjusted.append(Exposure(
+                    exposure.severity.lowered(),
+                    f"{exposure.reason}, but only after a maintainer lets the run through ({found.reason})",
+                    exposure.taint))
+        return sorted(adjusted, key=lambda e: (-int(e.severity), e.taint.flow))
 
     def taint_finding(self, analysis: Analysis, position: tuple[int, int], exposures: list[Exposure],
                       message: str, sink: str, job: Job | None, details: Iterable[str] = ()) -> Finding:
@@ -104,10 +119,14 @@ class Rule:
         fork_only = bool(reach) and reach <= FORK_RESTRICTED
         impact = job_impact(job, fork_restricted=fork_only) if job is not None and top.severity > Severity.LOW \
             else []
+        outsiders = reach & OUTSIDER_EVENTS if reach else None
+        writer = top.taint.trust is Trust.EXTERNAL and job is not None and bool(outsiders) and cache_writable(
+            job, outsiders - ({"workflow_run"} if analysis.upstream_trusted else set()))
         return self.finding(
             analysis.doc, position, top.severity, message, [*describe(exposures), *details],
             confidence=confidence, confidence_reason=reason, data_flow=True,
             flow=[*flow_path(top.taint), sink], impact=impact, origins=list(top.taint.entries),
+            cache_writer=writer,
         )
 
 
@@ -153,9 +172,50 @@ _LOOKUP = re.compile(r"(?<![^\s;&|(`])(?:command\s+-[vV]|which|type(?:\s+-[aftpP
 
 
 def runs_workspace_code(step: Step) -> bool:
-    if step.uses_ref is not None and step.uses_ref.kind == "local":
-        return True
-    if not step.run:
-        return False
-    script = _LOOKUP.sub(" ", _COMMENT_LINE.sub("", step.run))
-    return bool(WORKSPACE_EXEC.search(script))
+    """Whether the step runs code from the workspace (whatever was checked out there)."""
+    ref = step.uses_ref
+    if ref is not None and ref.kind == "local":
+        if not ref.self_repository:
+            return True  # `./action` is loaded from the workspace
+        # `$/action` comes from the running commit, but its own steps may still run workspace code
+        target = resolve_local(step.doc, ref.raw)
+        return target is not None and _action_runs_workspace_code(str(target))
+    return bool(step.run) and script_runs_workspace_code(step.run)
+
+
+def script_runs_workspace_code(script: str) -> bool:
+    return bool(WORKSPACE_EXEC.search(_LOOKUP.sub(" ", _COMMENT_LINE.sub("", script))))
+
+
+@lru_cache(maxsize=256)
+def _action_runs_workspace_code(path: str, depth: int = 0) -> bool:
+    """Whether a composite action's steps run workspace code (read from disk; nested `$/` actions followed)."""
+    from ..yamlio import LoadError, load_yaml
+
+    try:
+        data, _ = load_yaml(Path(path))
+    except LoadError:
+        return True  # unreadable: assume the worst
+    runs = data.get("runs") if isinstance(data, dict) else None
+    if not isinstance(runs, dict) or str(runs.get("using", "")).strip().lower() != "composite":
+        return False  # a JavaScript or Docker action from the running commit
+    for item in runs.get("steps") or []:
+        if not isinstance(item, dict):
+            continue
+        run = item.get("run")
+        if isinstance(run, str) and script_runs_workspace_code(run):
+            return True
+        uses = str(item.get("uses") or "").strip()
+        if uses.startswith(("./", ".\\")) or uses == ".":
+            return True
+        if uses.startswith("$/") and depth < 4:
+            root = Path(path).parent
+            while root != root.parent and not (root / ".github").is_dir() and not (root / ".git").exists():
+                root = root.parent
+            nested = (root / uses[2:]).resolve()
+            if not nested.is_relative_to(root.resolve()):
+                continue  # `$/../x` must not reach outside the repository
+            nested = next((nested / n for n in ("action.yml", "action.yaml") if (nested / n).is_file()), nested)
+            if nested.is_file() and _action_runs_workspace_code(str(nested), depth + 1):
+                return True
+    return False

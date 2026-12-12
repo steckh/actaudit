@@ -125,8 +125,51 @@ def _printable_finding(finding: Finding) -> Finding:
     )
 
 
-def render_text(result: ScanResult, *, color: bool = False, width: int = 100, score: Score | None = None
-                ) -> str:
+def render_compact(result: ScanResult, *, color: bool = False) -> str:
+    """One line per finding, `path:line:col: severity RULE name: message`: for editors, grep and quick reads."""
+    def paint(text: str, style: str) -> str:
+        return f"\x1b[{style}m{text}\x1b[0m" if color else text
+
+    out = []
+    for finding in map(_printable_finding, result.findings):
+        where = f"{finding.location.path}:{finding.location.line}:{finding.location.column}"
+        severity = paint(finding.severity.label, _STYLES[finding.severity])
+        first = re.split(r"(?<=[.!?])\s", finding.message, maxsplit=1)[0]
+        out.append(f"{where}: {severity} {finding.rule_id} {finding.rule_name}: {first}")
+    for error in [*result.errors, *result.notes]:
+        out.append(paint(f"warning: {printable(error)}", "33"))
+    out.append(summary_line(result))
+    return "\n".join(out) + "\n"
+
+
+def next_steps(result: ScanResult) -> list[str]:
+    """A few pointers after a text report: what to read, what can be fixed for you, how to quiet what's reviewed."""
+    if not result.files:
+        if result.errors:
+            return []
+        return ["actaudit looks for workflows in .github/workflows/ and for action.yml files. Run it in a "
+                "repository, or pass a path: `actaudit path/to/repo`, or `actaudit --repo owner/name`."]
+    if not result.findings:
+        return []
+    by_rule = Counter(f.rule_id for f in result.findings)
+    worst = sorted(by_rule, key=lambda r: (-max(f.severity for f in result.findings if f.rule_id == r), -by_rule[r]))
+    steps = [f"Read about a rule and how to fix it: `actaudit explain {worst[0]}`"]
+    if len(by_rule) > 1:
+        tally = ", ".join(f"{rule} x{by_rule[rule]}" for rule in worst[:5])
+        steps[0] += f" (found here: {tally}{', ...' if len(worst) > 5 else ''})"
+    if "AA001" in by_rule:
+        steps.append("Move template injections into `env:` automatically: `actaudit fix` shows the diff, "
+                     "`actaudit fix --write` applies it.")
+    if result.baseline is None and len(result.findings) >= 10:
+        steps.append("Adopting actaudit on an existing repository? Record today's findings with `actaudit -f json "
+                     "-o baseline.json --fail-on none`, then fail only on new ones with `--baseline baseline.json`.")
+    else:
+        steps.append("Reviewed a finding and it's fine? Put `# actaudit: ignore[RULE]` on its line.")
+    return steps
+
+
+def render_text(result: ScanResult, *, color: bool = False, width: int = 100, score: Score | None = None,
+                hints: bool = False) -> str:
     def paint(text: str, style: str) -> str:
         return f"\x1b[{style}m{text}\x1b[0m" if color else text
 
@@ -170,6 +213,15 @@ def render_text(result: ScanResult, *, color: bool = False, width: int = 100, sc
     out.append(summary_line(result))
     if score is not None:
         out.append(score_line(score))
+    if hints:
+        steps = next_steps(result)
+        if steps:
+            out.append("")
+        for step in steps:  # `commands` stay on one line, so they can be copied
+            glued = re.sub(r"`[^`]*`", lambda m: m.group().replace(" ", "\0"), step)
+            wrapped = [line.replace("\0", " ") for line in textwrap.wrap(glued, width - 2, subsequent_indent="  ",
+                                                                          break_on_hyphens=False)] or [step]
+            out += [paint(("> " if i == 0 else "") + line, "2") for i, line in enumerate(wrapped)]
     return "\n".join(out) + "\n"
 
 
@@ -345,14 +397,32 @@ def render_rules_table() -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_rule(rule: Rule) -> str:
+def _wrap_prose(text: str, width: int | None) -> str:
+    """Wrap paragraphs and `*` lists to `width`; code blocks (```) are kept as they are."""
+    if width is None:
+        return text
+    out, code = [], False
+    for line in text.split("\n"):
+        if line.startswith("```"):
+            code = not code
+            out.append(line)
+        elif code or not line.strip():
+            out.append(line)
+        else:
+            bullet = re.match(r"([*-] )", line)
+            indent = "  " if bullet else ""
+            out += textwrap.wrap(line, width, subsequent_indent=indent, break_on_hyphens=False) or [line]
+    return "\n".join(out)
+
+
+def render_rule(rule: Rule, width: int | None = None) -> str:
     info = rule.info
     refs = "\n".join(f"  - {ref}" for ref in info.references)
     return (
         f"{info.id} {info.name}: {info.title}\n"
         f"typical severity: {info.default_severity.label}\n\n"
-        f"{info.summary}\n\n"
-        f"{info.description}\n\nHow to fix\n----------\n{info.remediation}\n"
+        f"{_wrap_prose(info.summary, width)}\n\n"
+        f"{_wrap_prose(info.description, width)}\n\nHow to fix\n----------\n{_wrap_prose(info.remediation, width)}\n"
         + (f"\nReferences\n----------\n{refs}\n" if refs else "")
     )
 

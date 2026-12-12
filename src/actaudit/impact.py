@@ -50,7 +50,9 @@ def vault_names(job: Job) -> tuple[list[str], bool]:
     identifier keeps code scanners' "sensitive data" name heuristics from mistaking these names for values.)"""
     names: set[str] = set()
     everything = str(job.node.get("secrets", "")).strip().lower() == "inherit"
-    for _, _, value, _ in walk_strings(job.node):
+    data = job.doc.data
+    shared = data.get("env") if not job.composite and isinstance(data, dict) else None  # workflow-level env
+    for _, _, value, _ in [*walk_strings(job.node), *walk_strings(shared)]:
         if "secrets" not in value.lower():
             continue
         names |= {name.upper() for name in _SECRET.findall(value)}
@@ -58,6 +60,49 @@ def vault_names(job: Job) -> tuple[list[str], bool]:
             everything = True
     names.discard("GITHUB_TOKEN")
     return sorted(names), everything
+
+
+# Since June 2026, github.com gives runs of these events a read-only cache when they run in the default branch's
+# cache scope (anyone can trigger them), unless the workflow or job declares `cache-mode:`. For `workflow_run`
+# this applies to runs that follow a fork pull request's.
+READ_ONLY_CACHE_EVENTS = frozenset({
+    "pull_request_target", "issue_comment", "issues", "discussion", "discussion_comment", "gollum", "fork", "watch",
+    "workflow_run",
+})
+CACHE_MODES = frozenset({"read", "write", "write-only", "none"})
+
+
+def cache_mode(job: Job) -> str | None:
+    """The job's declared `cache-mode:` (its own, or the workflow's), lower-case; None when not declared."""
+    for node in (job.node, job.doc.data if not job.composite else None):
+        if isinstance(node, dict) and node.get("cache-mode") is not None:
+            return str(node.get("cache-mode")).strip().lower()
+    return None
+
+
+def cache_writable(job: Job, events: frozenset[str] | None) -> bool:
+    """Whether code running in `job` for one of `events` (None: unknown) can save entries to the cache."""
+    mode = cache_mode(job)
+    if mode in ("read", "none"):
+        return False
+    if mode in ("write", "write-only") or events is None:
+        return True
+    return bool(events - READ_ONLY_CACHE_EVENTS)
+
+
+def low_value_job(job: Job) -> bool:
+    """A job whose `permissions:` are explicitly read-only (or none) and that references no secrets or OIDC."""
+    permissions = _permissions(job)
+    if isinstance(permissions, str):
+        if permissions.strip().lower() != "read-all":
+            return False
+    elif isinstance(permissions, dict) or (permissions is not None and hasattr(permissions, "items")):
+        if any(str(v).strip().lower() == "write" for v in as_map(permissions).values()):
+            return False
+    else:
+        return False  # the repository default may be read and write
+    names, everything = vault_names(job)
+    return not names and not everything
 
 
 def job_impact(job: Job, fork_restricted: bool = False) -> list[str]:

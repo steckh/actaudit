@@ -55,10 +55,14 @@ class Credential:
     hidden: tuple[str, ...] = ()  # every piece of source text to mask when quoting
 
 
+# A cheap first look: every TOKEN_PATTERNS match contains one of these.
+_TOKEN_HINT = re.compile(r"ghp_|github_pat_|gh[ousr]_|AKIA|ASIA|xox[abprs]-|npm_|pypi-|-----BEGIN ")
+
+
 def find_credentials(data: Any) -> Iterator[Credential]:
     for parent, key, value, path in walk_strings(data):
         matched = False
-        for label, pattern in TOKEN_PATTERNS:
+        for label, pattern in TOKEN_PATTERNS if _TOKEN_HINT.search(value) else ():
             for match in pattern.finditer(value):
                 matched = True
                 hidden: tuple[str, ...] = (match.group(),)
@@ -67,12 +71,14 @@ def find_credentials(data: Any) -> Iterator[Credential]:
                 yield Credential(parent, key, match.group(), match.group(), label, hidden=hidden)
         if matched or "${{" in value:
             continue
-        literal = value.strip()
-        if not isinstance(key, str) or len(literal) < 8 or _NOT_A_SECRET.match(literal) or not looks_random(literal):
+        if not isinstance(key, str):
             continue
         container_password = key == "password" and len(path) >= 2 and path[-2] == "credentials"
         secret_name = len(path) >= 2 and path[-2] in ("env", "with") and _SECRET_NAME.search(key)
-        if container_password or secret_name:
+        if not (container_password or secret_name):
+            continue
+        literal = value.strip()
+        if len(literal) >= 8 and not _NOT_A_SECRET.match(literal) and looks_random(literal):
             lines = tuple(line.strip() for line in literal.splitlines() if line.strip())
             yield Credential(parent, key, lines[0], literal, None, container_password, hidden=lines)
 

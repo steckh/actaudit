@@ -17,7 +17,7 @@
 | [AA011](#aa011-spoofable-bot-check) | `spoofable-bot-check` | high | A privileged workflow trusts `github.actor == 'dependabot[bot]'` (or similar), which an attacker can satisfy on their own pull request. |
 | [AA012](#aa012-mutable-dependency-chain) | `mutable-dependency-chain` | medium | An action or reusable workflow pinned to a commit SHA itself uses an action by tag or branch, so the pin doesn't freeze the code that runs (needs `--resolve-remote`). |
 | [AA013](#aa013-pin-comment-mismatch) | `pin-comment-mismatch` | medium | A `uses: owner/action@<sha> # vX.Y.Z` comment names a tag that doesn't point at that commit (needs `--verify-pins`). |
-| [AA014](#aa014-cache-poisoning) | `cache-poisoning` | medium | A job that publishes releases restores a GitHub Actions cache, which code running in other workflows on the default branch can overwrite. |
+| [AA014](#aa014-cache-poisoning) | `cache-poisoning` | medium | A job that publishes releases restores a GitHub Actions cache, which code running in other workflows on the default branch can overwrite; or `cache-mode: write` re-enables cache writes for events anyone can trigger. |
 | [AA015](#aa015-remote-script-execution) | `remote-script-execution` | low | A `run:` step pipes a downloaded script straight into a shell or interpreter (`curl ... | sh`), so whoever controls that URL runs code with the job's secrets. |
 
 ## AA001 template-injection
@@ -56,7 +56,7 @@ In actions/github-script, read the value from `context.payload` (or `process.env
 
 Split the work: build and test untrusted code in a `pull_request` workflow (no secrets, read-only token), upload the results as an artifact, and do the privileged part (commenting, deploying) in a separate `workflow_run` workflow that treats the artifact as untrusted data and never executes it.
 
-If the job only needs to *look at* PR files, check them out into a separate directory, never run them, and set `persist-credentials: false`.
+If the job only needs to *look at* PR files, check them out into a separate directory, never run them, and set `persist-credentials: false`. Load the repository's own actions with `uses: $/path` (github.com, 2026), which takes them from the workflow's commit, not with `./path`, which takes them from whatever is checked out.
 
 ### References
 
@@ -284,15 +284,18 @@ Look up the commit the tag points at (`git ls-remote https://github.com/OWNER/RE
 
 ## AA014 cache-poisoning
 
-**Release job restores a shared cache.** A job that publishes releases restores a GitHub Actions cache, which code running in other workflows on the default branch can overwrite.
+**Release job restores a shared cache.** A job that publishes releases restores a GitHub Actions cache, which code running in other workflows on the default branch can overwrite; or `cache-mode: write` re-enables cache writes for events anyone can trigger.
 
 GitHub Actions caches are scoped by branch: everything that runs on the default branch reads and writes the same cache entries, and other branches fall back to them. Security research has shown that code running in a job can save cache entries even when the workflow never uses a cache action itself. So if *any* workflow on the default branch can be made to run attacker code (a `pull_request_target` or `issue_comment` workflow that builds a pull request, or a template injection), the attacker can plant a poisoned dependency cache that a later release job restores and ships.
+
+Since June 2026 github.com gives runs of events anyone can trigger (`pull_request_target`, `issue_comment`, `workflow_run` after a fork's run) a read-only cache unless the workflow declares `cache-mode: write`, which closes the most common way in; actaudit takes this into account and reports that declaration. GitHub Enterprise Server may not have this protection.
 
 actaudit reports cache restores in jobs that publish (package registries, container pushes, GitHub releases, provenance attestations) or run on `release` / tag pushes. When the same scan finds a way for an outsider to run code in a default-branch workflow, the finding is raised to high and points at it.
 
 ### How to fix
 
-* Remove caching from release and publishing jobs (`cache:` inputs, `actions/cache`, `setup-go` without `cache: false`); release builds should be reproducible from a clean state.
+* Remove caching from release and publishing jobs (`cache:` inputs, `actions/cache`, `setup-go` without `cache: false`), or set `cache-mode: none` on them; release builds should be reproducible from a clean state.
+* Don't set `cache-mode: write` in workflows outsiders can trigger (`pull_request_target`, `issue_comment`, ...): on github.com their cache is read-only by default.
 * Fix every way an outsider can run code on the default branch (AA001, AA002).
 * If you must cache, use a key that only the release workflow writes and verify what you restore.
 

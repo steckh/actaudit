@@ -4,6 +4,7 @@ import re
 from collections.abc import Iterator
 
 from ..analysis import Analysis
+from ..guards import SAME_REPO, gate
 from ..impact import job_impact
 from ..models import Confidence, Finding, Severity
 from ..workflow import Step, as_text
@@ -98,12 +99,15 @@ class ArtifactPoisoning(Rule):
         doc = analysis.doc
         for job in analysis.jobs:
             for position, step in enumerate(job.steps):
-                yield from self._check_step(doc, step, job.steps[position + 1:])
+                yield from self._check_step(doc, step, job.steps[position + 1:], analysis)
 
-    def _check_step(self, doc, step: Step, later: list[Step]) -> Iterator[Finding]:
+    def _check_step(self, doc, step: Step, later: list[Step], analysis: Analysis) -> Iterator[Finding]:
         hit = self._download(step)
         if hit is None:
             return
+        found = gate(analysis, None if step.job.composite else step.job, step)
+        if found is not None and found.kind == SAME_REPO:
+            return  # only runs that follow this repository's own branches get here
         where, how, path = hit
         subdir = _subdirectory(path)
         if subdir is None:  # the workspace root: it can replace anything a later step runs
@@ -117,7 +121,7 @@ class ArtifactPoisoning(Rule):
             where_to = "under runner.temp" if _TEMP.search(path) else f"to `{path.strip()}`"
             note = f"extracted {where_to}, outside the workspace; still validate everything read from it"
         elif executes is not None:
-            severity = Severity.HIGH
+            severity = Severity.HIGH if found is None else Severity.MEDIUM
             note = (f"extracted {into}, and {executes.describe()} (line {executes.position()[0]}) runs "
                     "afterwards; the artifact can overwrite scripts or config it uses")
         else:
@@ -133,7 +137,7 @@ class ArtifactPoisoning(Rule):
             severity,
             f"This step downloads artifacts from the triggering workflow run ({how}). That "
             "run may come from a fork pull request, so the files are attacker-controlled.",
-            [note],
+            [note, *([f"mitigation: an outsider can't start it alone: {found.reason}"] if found else [])],
             confidence=Confidence.MEDIUM, data_flow=True,
             confidence_reason="whether a fork can trigger the upstream workflow isn't visible from this file",
             flow=["artifact from the triggering workflow run", f"extracted at line {where[0]}", sink],

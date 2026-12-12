@@ -126,12 +126,14 @@ actaudit requires Python 3.10 or later. Its only dependency is `ruamel.yaml`.
 ## Usage
 
 ```bash
+actaudit init                              # set up a repository: config file (+ CI workflow with --workflow)
 actaudit                                   # scan the current repository
 actaudit path/to/repo other/workflow.yml   # scan files or directories
 actaudit --repo owner/name                 # fetch a public repo's workflows (read-only) and scan them
 actaudit --repo owner/name@v2.1.0          # ...at a specific ref
 
 actaudit -f sarif -o actaudit.sarif        # SARIF 2.1.0 for GitHub code scanning
+actaudit -f compact                        # one line per finding, path:line:col first
 actaudit -f json                           # machine-readable output
 actaudit -f github                         # annotations on pull request lines, from any CI step
 actaudit --min-severity medium             # hide low and info findings
@@ -143,6 +145,13 @@ actaudit rules                             # list the rules
 actaudit explain untrusted-checkout        # full documentation for one rule
 actaudit banner                            # the banner above, animated in your terminal
 ```
+
+**Getting started.** `actaudit init` writes `.github/actaudit.yml` with the default settings, commented, and
+suggestions from a first scan (directories of test workflows to exclude, your organization's actions to trust);
+`--workflow` also writes a CI workflow that checks every pull request. After a scan, actaudit suggests what to
+do next: the rule to read about first, `actaudit fix` when it can rewrite the problem for you, and a baseline
+when a repository has many findings to adopt at once. A mistyped command (`actaudit scna`) is caught rather
+than scanned as a path.
 
 **HTML report.** `actaudit report -o report.html` writes a self-contained page: entry points that outsiders can
 trigger, each workflow's permissions, runners and secrets, how dependencies are pinned, every finding with its
@@ -268,7 +277,7 @@ annotations on the changed lines of pull requests, which works on private reposi
 | Input | Default | Description |
 |-------|---------|-------------|
 | `path` | `.` | Directory or file to scan |
-| `format` | `sarif` | `sarif`, `json`, `text`, `html` or `github` |
+| `format` | `sarif` | `sarif`, `json`, `text`, `compact`, `html` or `github` |
 | `output` | `actaudit.sarif` | File to write the report to |
 | `min-severity` | `low` | Hide findings below this severity |
 | `fail-on` | `high` | Fail the step on findings at least this severe, or `none` |
@@ -285,7 +294,7 @@ after fixing them.
 
 ```text
 $ actaudit lab/vulnerable-repo
-Found 25 issues (7 critical, 13 high, 4 medium, 1 low) in 9 of 9 files.
+Found 26 issues (7 critical, 13 high, 5 medium, 1 low) in 9 of 9 files.
 
 $ actaudit lab/fixed-repo
 No issues found in 9 files.
@@ -295,19 +304,20 @@ Diffing the two directories makes a compact guide to securing GitHub Actions. Bo
 
 ## Accuracy
 
-actaudit is measured against an annotated corpus of 71 cases in [`tests/fixtures`](tests/fixtures): vulnerable
+actaudit is measured against an annotated corpus of 77 cases in [`tests/fixtures`](tests/fixtures): vulnerable
 workflows, safe look-alikes that must not be flagged, and parser edge cases. Each case states the exact findings
 expected, with severity, and `python -m actaudit.benchmark tests/fixtures` reports precision and recall per rule.
 The current results are in [docs/benchmark.md](docs/benchmark.md); the test suite fails if they drift.
 
-It has also been run against the workflows of more than 100 large open-source projects (2,200+ files: Kubernetes
+It has also been run against the workflows of more than 300 large open-source projects (7,500+ files: Kubernetes
 tools, Terraform, Grafana, Django, Rust, Go, Node.js and Python ecosystems, and others) without a crash or parse
-error, in under a minute. Patterns found there that synthetic tests miss became regression tests
+error. Patterns found there that synthetic tests miss became regression tests
 ([`tests/test_real_world.py`](tests/test_real_world.py)), among them: same-repository guards written with a literal
 `owner/repo`, JSON passed as JavaScript code (`const x = ${{ toJSON(...) }};`), JSON in a quoted heredoc,
 `git fetch` of a pull request without a checkout, PR code checked out into a subdirectory that nothing runs,
-maintainer permission checks, label-gated triggers followed through reusable workflows, and `workflow_run`
-workflows whose upstream workflow never runs for forks. See [real-world validation](docs/research/real-world-validation.md).
+maintainer permission checks, label-gated triggers followed through reusable workflows, `workflow_run`
+workflows whose upstream workflow never runs for forks, guard steps and authorization jobs, merged-only runs,
+branch-name checkouts that can't reach a fork, and GitHub's read-only cache for untrusted events. See [real-world validation](docs/research/real-world-validation.md).
 
 ## Documentation
 
@@ -328,9 +338,10 @@ src/actaudit/
   workflow.py      typed views over workflows, jobs, steps and `uses:` references
   yamlio.py        YAML loading with line and column tracking
   credentials.py   finding hardcoded credentials, and masking them in everything actaudit prints
-  guards.py        `if:` conditions that keep fork pull requests out of a job
+  guards.py        who can reach a job: `if:` conditions, needs chains, guard steps, callers
   jscontext.py     where a ${{ }} sits in JavaScript (code, string, template literal, comment)
   impact.py        what code execution in a job is worth: token permissions, secrets, OIDC
+  init.py          `actaudit init`: starter config and CI workflow
   rules/           one module per rule (AA001-AA015)
   scanner.py       discovery, rule execution, suppressions, correlation, baselines
   reporting.py     text, JSON, SARIF, GitHub annotation and Markdown output

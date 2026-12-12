@@ -15,12 +15,18 @@ from ..expressions import (
     referenced_paths,
     try_parse,
 )
-from ..guards import same_repo_guard
-from ..impact import job_impact
+from ..guards import SAME_REPO, gate, gates_of
+from ..impact import cache_writable, job_impact, low_value_job
 from ..models import Confidence, Finding, Severity
 from ..workflow import Job, Step, as_text
 from ..yamlio import locate, locate_in
-from .base import Options, Rule, RuleInfo, runs_workspace_code
+from .base import _COMMENT_LINE, WORKSPACE_EXEC, Options, Rule, RuleInfo, runs_workspace_code
+
+# Said of a pwn request in a job with nothing to steal: it can still write the default branch's caches.
+LOW_VALUE_NOTE = ("the job has a read-only GITHUB_TOKEN and no secrets, but the code still runs on a runner that can "
+                  "poison the base branch's caches and the job's outputs")
+_LOW_VALUE_NO_CACHE = ("the job has a read-only GITHUB_TOKEN, no secrets and a read-only cache, but the code still "
+                       "runs on your runner and controls the job's outputs and artifacts")
 
 PRIVILEGED_TRIGGERS = frozenset({"pull_request_target", "workflow_run", "issue_comment"})
 
@@ -41,6 +47,16 @@ _HEAD = tuple(tuple(p.split(".")) for p in (
     "github.event.workflow_run.pull_requests.*.head.sha",
     "github.event.workflow_run.pull_requests.*.head.ref",
 ))
+# Branch names: resolved in the repository being checked out (this one unless `repository:` says otherwise), which
+# has no branch of a fork. Only a pull request from this repository's own branches gets its code checked out.
+_BRANCHES = tuple(tuple(p.split(".")) for p in (
+    "github.event.pull_request.head.ref",
+    "github.head_ref",
+    "github.event.workflow_run.head_branch",
+    "github.event.workflow_run.pull_requests.*.head.ref",
+))
+# Commits: fixed when the event fired. After a merge they are what a maintainer merged.
+_COMMITS = ("head.sha", "merge_commit_sha", "head_sha", "head_commit.id")
 # Numbers only point at PR code in combination with `refs/pull/<n>/...`.
 _NUMBERS = tuple(tuple(p.split(".")) for p in (
     "github.event.pull_request.number",
@@ -176,8 +192,12 @@ def _permission_check(job: Job, position: int) -> str | None:
 
 
 def _gate(analysis: Analysis, job: Job, step: Step, position: int) -> str | None:
-    if same_repo_guard(job.condition, step.condition, triggers=analysis.triggers):
+    found = gate(analysis, None if job.composite else job, step)
+    if found is not None and found.kind == SAME_REPO:
         return "same-repo"
+    if found is not None:
+        return (f"an outsider can't start it alone: {found.reason}; the pull request can still change after a "
+                "maintainer let it through, unless the checkout uses the head SHA they saw")
     if analysis.label_gated:
         return ("the workflow only runs when a label is added, which needs triage access; check that the label "
                 "is removed afterwards and that the checkout uses the event's head SHA")
@@ -206,6 +226,15 @@ def _subdirectory(step: Step) -> str | None:
     return path if path and path not in (".", "${{ github.workspace }}") and "${{" not in path else None
 
 
+# `python ../tools/x.py`: a script from outside the checkout, run with it as the working directory. Python and
+# Node.js look for imports next to the script, not in the working directory.
+_OUTSIDE_SCRIPT = re.compile(
+    r"(?:^|[;&|]|\b(?:then|do))[ \t]*(?:python3?|node)[ \t]+(?:\.\./|/|\$\{?RUNNER_TEMP\b|\$\{\{\s*runner\.temp)"
+    r"[^\s;&|]*\.(?:py|js|mjs|cjs)\b[^\n;&|]*",
+    re.MULTILINE,
+)
+
+
 def _runs_in(step: Step, directory: str) -> bool:
     """Whether a step that runs workspace code does so inside `directory` (a checkout of PR code)."""
     if not runs_workspace_code(step):
@@ -213,9 +242,10 @@ def _runs_in(step: Step, directory: str) -> bool:
     d = re.escape(directory)
     workdir = (as_text(step.node.get("working-directory")) or "").strip().lstrip("./")
     if workdir == directory or workdir.startswith(directory + "/"):
-        return True
+        rest = _OUTSIDE_SCRIPT.sub(" ", step.run or "")
+        return not step.run or bool(WORKSPACE_EXEC.search(_COMMENT_LINE.sub("", rest)))
     ref = step.uses_ref
-    if ref is not None and ref.kind == "local":
+    if ref is not None and ref.kind == "local" and not ref.self_repository:
         return bool(re.match(rf"\./{d}(?:/|$)", ref.raw.strip()))
     run = step.run or ""
     return bool(re.search(
@@ -248,7 +278,9 @@ class UntrustedCheckout(Rule):
             "token), upload the results as an artifact, and do the privileged part (commenting, deploying) in a "
             "separate `workflow_run` workflow that treats the artifact as untrusted data and never executes it.\n\n"
             "If the job only needs to *look at* PR files, check them out into a separate directory, never run "
-            "them, and set `persist-credentials: false`."
+            "them, and set `persist-credentials: false`. Load the repository's own actions with `uses: $/path` "
+            "(github.com, 2026), which takes them from the workflow's commit, not with `./path`, which takes "
+            "them from whatever is checked out."
         ),
         references=(
             "https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/",
@@ -269,8 +301,13 @@ class UntrustedCheckout(Rule):
                 if hit is None:
                     continue
                 where, evidence, same_step = hit
-                gate = _gate(analysis, job, step, position)
-                if gate == "same-repo":
+                trusted_runs = {"workflow_run"} if analysis.upstream_trusted else set()
+                events = (triggers & PRIVILEGED_TRIGGERS) - trusted_runs if triggers is not None else None
+                writer = job.composite or cache_writable(job, events)
+                mitigation = _gate(analysis, job, step, position)
+                if mitigation == "same-repo":
+                    continue
+                if self._merged_commit(analysis, job, step, evidence):
                     continue
 
                 later = job.steps[position + 1:]
@@ -287,12 +324,20 @@ class UntrustedCheckout(Rule):
                 elif runners:
                     first = runners[0]
                     details.append(f"then runs: {first.describe()} (line {first.position()[0]})")
+                    ref = first.uses_ref
+                    if ref is not None and ref.kind == "local" and not ref.self_repository:
+                        fixed = f"$/{ref.subpath.removeprefix('./')}"
+                        details.append(f"`{ref.raw}` is loaded from the checked-out pull request; `uses: {fixed}` "
+                                       "would load it from this workflow's own commit")
                 else:
                     details.append("no later step obviously runs it, but build tools, post-steps and local "
                                    "actions can still execute checked-out files")
-                if gate:
+                if mitigation:
                     severity = severity.lowered()
-                    details.append(f"mitigation: {gate}")
+                    details.append(f"mitigation: {mitigation}")
+                elif not job.composite and low_value_job(job):
+                    severity = severity.lowered()
+                    details.append(LOW_VALUE_NOTE if writer else _LOW_VALUE_NO_CACHE)
                 if triggers is None:
                     severity = severity.lowered()
                     details.append("this file can be called from other workflows; it is exploitable when the "
@@ -322,6 +367,7 @@ class UntrustedCheckout(Rule):
                     confidence=confidence, confidence_reason=why, data_flow=True,
                     flow=[f"pull request code ({evidence.split('  (')[0]})", f"checked out at line {where[0]}", sink],
                     impact=job_impact(job) if not job.composite else [],
+                    cache_writer=writer and (runners or same_step) is not None and bool(runners or same_step),
                 )
 
     def _checkout(self, step: Step, scope: Scope) -> tuple[tuple[int, int], str, str | None] | None:
@@ -330,11 +376,15 @@ class UntrustedCheckout(Rule):
         ref = step.uses_ref
         if ref is not None and ref.kind == "remote" and ref.slug == "actions/checkout":
             with_ = step.with_
+            repository = as_text(with_.get("repository"))
             for key in ("ref", "repository"):
                 value = as_text(with_.get(key))
                 if not value:
                     continue
                 hits = head_references(value, scope)
+                if key == "ref" and hits and not (repository and head_references(repository, scope)) and all(
+                        _matches(tuple(h.split(" = ")[-1].split(".")), _BRANCHES) for h in hits):
+                    continue  # a branch of this (or a fixed) repository, not the fork's: see _BRANCHES
                 if hits:
                     return locate_in(doc, with_, key, value.strip().splitlines()[0]), ", ".join(hits), None
             return None
@@ -367,6 +417,14 @@ class UntrustedCheckout(Rule):
                     (c for i, c in enumerate(commands) if i > number and i not in continued and _executes(c)), None)
                 return where, evidence, after
         return None
+
+    @staticmethod
+    def _merged_commit(analysis: Analysis, job: Job, step: Step, evidence: str) -> bool:
+        """A commit checked out only after the pull request was merged: what a maintainer reviewed and merged."""
+        if not all(any(h.strip().endswith(c) for c in _COMMITS) for h in evidence.split("  (")[0].split(",")):
+            return False
+        found = gates_of(analysis).gate(None if job.composite else job, step, merged=False)
+        return found is not None and found.kind == SAME_REPO
 
     @staticmethod
     def _materialized(step: Step, rest: list[str]) -> bool:

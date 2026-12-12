@@ -117,3 +117,44 @@ After the fixes, the same clones give **0 critical and 117 high findings**:
   exploitable are reported privately to the projects concerned, and no details are published here.
 
 The remaining 2 are cache restores in release jobs.
+
+## Third round: 203 more projects
+
+* **Corpus** (December 2026): 203 further repositories, none of them in the earlier rounds: cloud SDKs and CLIs,
+  password managers, browsers' and editors' tooling, CI and build systems, machine-learning frameworks, databases,
+  observability stacks and large monorepos, among them a repository with 83 MB of generated workflow files. 5,085
+  workflow and action files in all. One listed repository could not be cloned and is left out.
+* **How**: as in the second round. Both earlier corpora were rescanned after every change, and each finding that
+  moved was read.
+* **Robustness**: no crash, no parse error and no internal rule error. Parsing large repositories in parallel
+  brought the largest one from 195 to about 50 seconds.
+
+The first pass reported 45 critical and 205 high findings. All of the critical ones were false positives, and
+most came from one gap: actaudit read gates only from a job's own `if:`, while real projects put them in many
+other places. The gate analysis was rewritten (see `guards.py` in the [architecture](../architecture.md)) to
+evaluate conditions per event, for an outsider alone and for a maintainer acting on an outsider's pull request.
+These patterns are now regression tests in `tests/test_gates.py`:
+
+| Pattern | Before | Now |
+|---|---|---|
+| A first step that runs `exit 1` when the pull request comes from a fork, or when the actor isn't in an allow-list | critical (AA002) | not reported (fork check) / high (allow-list: a maintainer can still let a fork's code through). A check that only sets an output, or that compares a different variable, doesn't count. |
+| An `authorize` job whose output says whether the user has write access, required by the job that checks out the PR, also when that job lives in a reusable workflow | critical (AA002) | high, naming the gate |
+| `github.event_name != 'workflow_run' \|\| head_repository.full_name == github.repository` | critical (AA002) | not reported: each event is evaluated on its own |
+| `ref: ${{ github.head_ref }}` without `repository:` | critical (AA002) | not reported: a branch name resolves in the base repository, which has no fork branches |
+| A SHA checkout in a job that only runs when `merged == true` | critical (AA002) | not reported: the code was merged by a maintainer |
+| `if: false` jobs | critical, low | not reported: they never run |
+| A job that runs `python ../tools/x.py` from the pull request's directory | critical (AA002) | high: the script comes from the base checkout |
+| A pull request checkout in a job with a read-only token and no secrets | critical (AA002) | high, with a note on what the code can still reach |
+| A `workflow_run` job that downloads artifacts but only runs for the repository's own branches | high (AA003) | not reported |
+
+GitHub's read-only Actions cache for untrusted events (June 2026) also changed several cache-poisoning chains:
+a `pull_request_target` or `issue_comment` job that runs pull request code can no longer write the cache unless
+the workflow sets `cache-mode: write`, so AA014 no longer raises a release job's cache restore because of it, and
+reports `cache-mode: write` itself.
+
+After the changes the corpus gives **0 critical and 161 high findings**: 113 actions used at a branch; 27 pull
+request checkouts, almost all behind a label or maintainer gate or in reusable workflows whose callers decide
+whether they are reachable; 7 artifact downloads and 7 injections of file or branch names in workflows that also
+run on pushes; and a few `write-all` permissions and `toJSON(secrets)` uses. As before, anything that may be
+exploitable is reported privately to the project concerned, and no details are published here. The second
+round's 103 projects still give 0 critical findings.

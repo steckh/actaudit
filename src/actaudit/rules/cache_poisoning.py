@@ -6,8 +6,11 @@ import re
 from collections.abc import Iterator
 
 from ..analysis import Analysis
+from ..guards import SAME_REPO, gate
+from ..impact import READ_ONLY_CACHE_EVENTS, cache_mode
 from ..models import Confidence, Finding, Severity
 from ..workflow import Job, Step, as_map, as_text
+from ..yamlio import value_position
 from .base import Options, Rule, RuleInfo
 
 # Steps that restore a cache: (action slug, `with:` key that must be truthy, or None if it always caches).
@@ -107,7 +110,8 @@ class CachePoisoning(Rule):
         title="Release job restores a shared cache",
         default_severity=Severity.MEDIUM,
         summary="A job that publishes releases restores a GitHub Actions cache, which code running in other "
-                "workflows on the default branch can overwrite.",
+                "workflows on the default branch can overwrite; or `cache-mode: write` re-enables cache writes "
+                "for events anyone can trigger.",
         hint="Don't restore caches in jobs that build or publish releases; build releases from a clean state.",
         description=(
             "GitHub Actions caches are scoped by branch: everything that runs on the default branch reads and "
@@ -117,6 +121,10 @@ class CachePoisoning(Rule):
             "`pull_request_target` or `issue_comment` workflow that builds a pull request, or a template "
             "injection), the attacker can plant a poisoned dependency cache that a later release job restores "
             "and ships.\n\n"
+            "Since June 2026 github.com gives runs of events anyone can trigger (`pull_request_target`, "
+            "`issue_comment`, `workflow_run` after a fork's run) a read-only cache unless the workflow declares "
+            "`cache-mode: write`, which closes the most common way in; actaudit takes this into account and "
+            "reports that declaration. GitHub Enterprise Server may not have this protection.\n\n"
             "actaudit reports cache restores in jobs that publish (package registries, container pushes, GitHub "
             "releases, provenance attestations) or run on `release` / tag pushes. When the same scan finds a "
             "way for an outsider to run code in a default-branch workflow, the finding is raised to high and "
@@ -124,7 +132,10 @@ class CachePoisoning(Rule):
         ),
         remediation=(
             "* Remove caching from release and publishing jobs (`cache:` inputs, `actions/cache`, "
-            "`setup-go` without `cache: false`); release builds should be reproducible from a clean state.\n"
+            "`setup-go` without `cache: false`), or set `cache-mode: none` on them; release builds should be "
+            "reproducible from a clean state.\n"
+            "* Don't set `cache-mode: write` in workflows outsiders can trigger (`pull_request_target`, "
+            "`issue_comment`, ...): on github.com their cache is read-only by default.\n"
             "* Fix every way an outsider can run code on the default branch (AA001, AA002).\n"
             "* If you must cache, use a key that only the release workflow writes and verify what you restore."
         ),
@@ -138,7 +149,10 @@ class CachePoisoning(Rule):
         doc = analysis.doc
         if doc.kind != "workflow":
             return
+        yield from self._write_mode(analysis)
         for job in analysis.jobs:
+            if cache_mode(job) in ("none", "write-only"):
+                continue  # it never restores anything
             caches = [(s, d) for s in job.steps if (d := cache_step(s))]
             if not caches:
                 continue
@@ -156,4 +170,39 @@ class CachePoisoning(Rule):
                 confidence=Confidence.MEDIUM,
                 confidence_reason="it depends on whether another workflow lets outsiders run code on the default "
                                   "branch",
+            )
+
+    def _write_mode(self, analysis: Analysis) -> Iterator[Finding]:
+        """`cache-mode: write` in a workflow outsiders can trigger: it undoes GitHub's read-only default."""
+        risky = (analysis.triggers or frozenset()) & READ_ONLY_CACHE_EVENTS
+        if analysis.upstream_trusted:
+            risky -= {"workflow_run"}
+        if not risky:
+            return
+        events = ", ".join(f"`{e}`" for e in sorted(risky))
+
+        def open_to_outsiders(jobs: list[Job]) -> bool:
+            for job in jobs:
+                found = gate(analysis, job)
+                if found is None or found.kind != SAME_REPO:
+                    return True
+            return False
+
+        inheriting = [job for job in analysis.jobs if job.node.get("cache-mode") is None]
+        places = [(analysis.doc.data, "the workflow", inheriting)] + [
+            (job.node, f"job `{job.id}`", [job]) for job in analysis.jobs]
+        for node, where, jobs in places:
+            mode = str(node.get("cache-mode", "")).strip().lower() if isinstance(node, dict) else ""
+            if mode not in ("write", "write-only") or not open_to_outsiders(jobs):
+                continue  # only the repository's own branches run it
+            yield self.finding(
+                analysis.doc, value_position(node, "cache-mode"), Severity.MEDIUM,
+                f"`cache-mode: {mode}` lets {where} save to the default branch's cache when {events} runs it. "
+                "GitHub makes the cache read-only for these events because anyone can trigger them; code that "
+                "runs here (a dependency, a build of a pull request) can plant entries that release and other "
+                "default-branch jobs restore.",
+                ["remove `cache-mode:` (read-only is the default for these events) or set `cache-mode: read`"],
+                confidence=Confidence.MEDIUM,
+                confidence_reason="it is exploitable when this job runs code an outsider controls",
+                hint="Don't grant cache writes to workflows outsiders can trigger; keep the read-only default.",
             )

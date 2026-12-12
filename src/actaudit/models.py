@@ -90,6 +90,8 @@ class Finding:
     confidence_reason: str = ""
     status: str = ""  # with --baseline: "new", "unchanged" or "severity-changed"
     origins: list[str] = field(default_factory=list, repr=False)  # call sites the flow entered, outermost first
+    # an outsider who exploits this runs code that can save entries to the default branch's Actions cache
+    cache_writer: bool = field(default=False, repr=False)
 
     @property
     def fingerprint(self) -> str:

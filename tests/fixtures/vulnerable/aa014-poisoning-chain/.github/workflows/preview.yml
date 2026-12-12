@@ -1,6 +1,7 @@
 # Outsiders can run code on the default branch here...
 # rules: AA002
 on: pull_request_target
+cache-mode: write  # undoes GitHub's read-only cache for pull_request_target
 jobs:
   build:
     runs-on: ubuntu-latest

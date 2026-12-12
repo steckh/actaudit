@@ -24,24 +24,24 @@ python -m actaudit.benchmark tests/fixtures --write docs/benchmark.md   # refres
 ## Results on the fixture corpus
 
 <!-- benchmark:start -->
-71 fixture cases (13 edge-cases, 16 safe, 42 vulnerable); 71 match their annotations exactly.
+77 fixture cases (13 edge-cases, 20 safe, 44 vulnerable); 77 match their annotations exactly.
 
 | Rule | True pos. | False pos. | False neg. | True neg. | Wrong severity | Precision | Recall |
 |------|----------:|-----------:|-----------:|----------:|---------------:|----------:|-------:|
-| AA001 `template-injection` | 38 | 0 | 0 | 26 | 0 | 100% | 100% |
-| AA002 `untrusted-checkout` | 7 | 0 | 0 | 15 | 0 | 100% | 100% |
-| AA003 `artifact-poisoning` | 6 | 0 | 0 | 14 | 0 | 100% | 100% |
-| AA004 `env-injection` | 5 | 0 | 0 | 15 | 0 | 100% | 100% |
-| AA005 `unpinned-uses` | 13 | 0 | 0 | 14 | 0 | 100% | 100% |
-| AA006 `excessive-permissions` | 2 | 0 | 0 | 15 | 0 | 100% | 100% |
-| AA007 `secrets-exposure` | 3 | 0 | 0 | 15 | 0 | 100% | 100% |
-| AA008 `self-hosted-runner` | 1 | 0 | 0 | 15 | 0 | 100% | 100% |
-| AA009 `credential-persistence` | 1 | 0 | 0 | 15 | 0 | 100% | 100% |
-| AA010 `hardcoded-secret` | 2 | 0 | 0 | 15 | 0 | 100% | 100% |
-| AA011 `spoofable-bot-check` | 1 | 0 | 0 | 15 | 0 | 100% | 100% |
-| AA014 `cache-poisoning` | 3 | 0 | 0 | 15 | 0 | 100% | 100% |
-| AA015 `remote-script-execution` | 4 | 0 | 0 | 15 | 0 | 100% | 100% |
-| **All rules** | **86** | **0** | **0** | **204** | **0** | **100%** | **100%** |
+| AA001 `template-injection` | 38 | 0 | 0 | 30 | 0 | 100% | 100% |
+| AA002 `untrusted-checkout` | 8 | 0 | 0 | 19 | 0 | 100% | 100% |
+| AA003 `artifact-poisoning` | 6 | 0 | 0 | 18 | 0 | 100% | 100% |
+| AA004 `env-injection` | 5 | 0 | 0 | 19 | 0 | 100% | 100% |
+| AA005 `unpinned-uses` | 13 | 0 | 0 | 18 | 0 | 100% | 100% |
+| AA006 `excessive-permissions` | 2 | 0 | 0 | 19 | 0 | 100% | 100% |
+| AA007 `secrets-exposure` | 3 | 0 | 0 | 19 | 0 | 100% | 100% |
+| AA008 `self-hosted-runner` | 1 | 0 | 0 | 19 | 0 | 100% | 100% |
+| AA009 `credential-persistence` | 1 | 0 | 0 | 19 | 0 | 100% | 100% |
+| AA010 `hardcoded-secret` | 2 | 0 | 0 | 19 | 0 | 100% | 100% |
+| AA011 `spoofable-bot-check` | 1 | 0 | 0 | 19 | 0 | 100% | 100% |
+| AA014 `cache-poisoning` | 4 | 0 | 0 | 19 | 0 | 100% | 100% |
+| AA015 `remote-script-execution` | 4 | 0 | 0 | 19 | 0 | 100% | 100% |
+| **All rules** | **88** | **0** | **0** | **256** | **0** | **100%** | **100%** |
 <!-- benchmark:end -->
 
 These fixtures were written alongside the rules, so a perfect score here shows the rules do what they are
