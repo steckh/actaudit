@@ -194,7 +194,7 @@ def _rehome(findings: list[Finding], remote: Document, analyses: dict[Path, Anal
             out.append(replace(
                 finding,
                 location=Location(doc.display, line, max(column, 1)),
-                snippet=text.rstrip(),
+                snippet=doc.quote(line).rstrip(),
                 message=f"{inside}: {finding.message}",
                 details=[f"in {name}, line {finding.location.line}: {finding.snippet.strip()}", *finding.details],
             ))

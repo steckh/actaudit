@@ -60,9 +60,10 @@ jobs:
           python -m venv "$RUNNER_TEMP/audit"
           "$RUNNER_TEMP/audit/bin/python" -m pip install --quiet pip-audit==2.10.1
           python -m venv "$RUNNER_TEMP/target"
-          "$RUNNER_TEMP/target/bin/python" -m pip install --quiet -e ".[dev]"  # editable: skipped, not on PyPI yet
-          "$RUNNER_TEMP/audit/bin/pip-audit" --strict --skip-editable \
-            --path "$("$RUNNER_TEMP/target/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+          "$RUNNER_TEMP/target/bin/python" -m pip install --quiet ".[dev]"
+          # Audit exactly what got installed, minus actaudit itself (not on PyPI, so --strict would fail on it).
+          "$RUNNER_TEMP/target/bin/python" -m pip freeze --exclude actaudit > "$RUNNER_TEMP/requirements.txt"
+          "$RUNNER_TEMP/audit/bin/pip-audit" --strict --disable-pip --no-deps -r "$RUNNER_TEMP/requirements.txt"
 
   codeql:
     name: CodeQL

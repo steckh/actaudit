@@ -363,9 +363,11 @@ class FilePlan:
         return sum(s.replaced for s in self.steps)
 
     def diff(self) -> str:
+        """The change for display. Credentials in the context lines are masked, so it isn't for `git apply`."""
         name = self.doc.display
-        return "".join(difflib.unified_diff(self.text.splitlines(keepends=True),
-                                            self.new_text.splitlines(keepends=True), f"a/{name}", f"b/{name}"))
+        return self.doc.mask("".join(difflib.unified_diff(self.text.splitlines(keepends=True),
+                                                          self.new_text.splitlines(keepends=True),
+                                                          f"a/{name}", f"b/{name}")))
 
 
 @dataclass

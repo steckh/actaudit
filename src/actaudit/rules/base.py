@@ -63,7 +63,7 @@ class Rule:
             severity=severity,
             location=Location(doc.display, line, column),
             message=message,
-            snippet=doc.line(line).rstrip(),
+            snippet=doc.quote(line).rstrip(),
             details=list(details),
             hint=hint or self.info.hint,
             confidence=confidence,
