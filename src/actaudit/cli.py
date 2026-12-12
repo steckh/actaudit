@@ -1,4 +1,4 @@
-"""Command-line interface: `actaudit scan`, `report`, `compare`, `rules` and `explain`."""
+"""Command-line interface: `actaudit scan`, `report`, `fix`, `compare`, `rules`, `explain` and `banner`."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import tempfile
 from pathlib import Path
 
 from . import __version__
+from .banner import show as show_banner
+from .banner import write_svg
 from .baseline import BaselineError, compare_reports, load_baseline
 from .fix import plan_fixes, write_fixes
 from .html_report import render_html
@@ -30,7 +32,7 @@ from .rules import Options, find_rule
 from .scanner import scan
 from .score import compute_score, parse_weights
 
-COMMANDS = ("scan", "report", "fix", "compare", "rules", "explain")
+COMMANDS = ("scan", "report", "fix", "compare", "rules", "explain", "banner")
 EXIT_OK, EXIT_FINDINGS, EXIT_ERROR = 0, 1, 2
 
 
@@ -88,6 +90,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     explain_cmd = commands.add_parser("explain", help="show the documentation for one rule")
     explain_cmd.add_argument("rule", help="rule id or name, e.g. AA001 or template-injection")
+
+    banner_cmd = commands.add_parser(
+        "banner", help="show the actaudit banner (a giant watching eye)",
+        description="Draw the actaudit banner: in 24-bit colour and animated on an interactive terminal, in plain "
+                    "ASCII otherwise.")
+    banner_cmd.add_argument("--still", action="store_true", help="draw the final frame without animating")
+    banner_cmd.add_argument("--no-color", action="store_true", help="plain ASCII, no colour")
+    banner_cmd.add_argument("--scale", type=float, metavar="N",
+                            help="size of the eye (1 is 90 columns wide; default: fit the terminal)")
+    banner_cmd.add_argument("--svg", metavar="FILE",
+                            help="write the banner as an animated SVG instead ('-' for stdout)")
     return parser
 
 
@@ -344,6 +357,12 @@ def main(argv: list[str] | None = None) -> int:
         if rule is None:
             parser.error(f"unknown rule {args.rule!r}; see `actaudit rules`")
         sys.stdout.write(render_rule(rule))
+        return EXIT_OK
+    if args.command == "banner":
+        if args.svg:
+            write_svg(args.svg)
+        else:
+            show_banner(sys.stdout, color=_use_color(args), animate=not args.still, scale=args.scale)
         return EXIT_OK
     if args.command == "compare":
         return _run_compare(args)

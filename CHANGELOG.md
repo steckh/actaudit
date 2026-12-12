@@ -27,6 +27,8 @@ and the project uses [semantic versioning](https://semver.org/).
 * New rules: AA012 `mutable-dependency-chain`, AA013 `pin-comment-mismatch`, AA014 `cache-poisoning` (correlated
   with AA001/AA002 entry points), AA015 `remote-script-execution`.
 * AA005 checks `container:` and `services:` images.
+* `actaudit banner`: a giant watching eye over the name, as animated 24-bit terminal art with a plain ASCII
+  fallback; `--svg` writes the animated SVG shown in the README.
 * Taint now flows back out of composite actions and reusable workflows through their outputs, per caller.
 * An annotated fixture corpus (71 cases) and `python -m actaudit.benchmark` for precision and recall per rule.
 * Documentation: architecture, threat model, detection methodology, limitations, research notes; `SECURITY.md`,
@@ -52,9 +54,14 @@ False positives found by scanning real projects, each with a regression test:
   major-version comment is low, not a possible impostor commit.
 * `--repo` uses the repository's canonical name, so a transferred repository's own workflows aren't called
   third-party, and a workflow fetched from the scanned repository at a ref is labelled as such.
+* The dependency audit in CI checks the installed dependencies themselves, instead of failing on actaudit not
+  being on PyPI.
 
 ### Security
 
+* Hardcoded credentials are masked in every line actaudit quotes (text, JSON, SARIF, HTML and the `fix` diff),
+  not only in AA010's message, so a report, CI log or code-scanning upload never repeats a leaked credential
+  in full. Found by CodeQL on this release's pull request.
 * Local `uses: ./...` references can't resolve outside the repository root.
 * The GitHub token is sent as an unredirected header, so a redirect can't carry it to another host.
 * Text output escapes control characters and bidirectional overrides from scanned files.

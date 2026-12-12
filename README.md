@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/banner.svg" width="768" alt="actaudit: a giant pixel-art eye watching over the name. Static security auditor for GitHub Actions.">
+</p>
+
 # actaudit
 
 [![CI](https://github.com/steckh/actaudit/actions/workflows/ci.yml/badge.svg)](https://github.com/steckh/actaudit/actions/workflows/ci.yml)
@@ -136,6 +140,7 @@ actaudit --trust-owner my-org              # check my-org/* pins like first-part
 
 actaudit rules                             # list the rules
 actaudit explain untrusted-checkout        # full documentation for one rule
+actaudit banner                            # the banner above, animated in your terminal
 ```
 
 **HTML report.** `actaudit report -o report.html` writes a self-contained page: entry points that outsiders can
@@ -284,6 +289,7 @@ src/actaudit/
   analysis.py      per-step scopes and taint propagation, cross-file fixed point
   workflow.py      typed views over workflows, jobs, steps and `uses:` references
   yamlio.py        YAML loading with line and column tracking
+  credentials.py   finding hardcoded credentials, and masking them in everything actaudit prints
   impact.py        what code execution in a job is worth: token permissions, secrets, OIDC
   rules/           one module per rule (AA001-AA015)
   scanner.py       discovery, rule execution, suppressions, correlation, baselines
@@ -295,6 +301,7 @@ src/actaudit/
   remote.py        read-only GitHub downloads
   benchmark.py     precision and recall against the fixture corpus
   cli.py           command-line interface
+  banner.py        the eye: terminal pixel art, ASCII fallback and the README's SVG
 lab/               deliberately vulnerable and fixed demo repositories
 tests/             unit, end-to-end and regression tests; tests/fixtures is the annotated corpus
 docs/              rules, architecture, threat model, methodology, limitations, research

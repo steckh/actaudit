@@ -24,6 +24,7 @@ flowchart LR
 | Module | Responsibility |
 |--------|----------------|
 | `yamlio.py` | Loads YAML in round-trip mode, keeping the line and column of every key and value, and classifies files as workflows or composite actions. YAML 1.2 keeps `on:` a string, not `True`. |
+| `credentials.py` | Recognises hardcoded credentials (for AA010) and masks them in every line actaudit quotes from a scanned file (`Document.quote`), so reports, logs and SARIF uploads never repeat one in full. |
 | `workflow.py` | Typed views: `Job`, `Step`, `UsesRef` (local, docker or remote, with owner, repo, path and ref), triggers, declared inputs. |
 | `expressions.py` | Finds `${{ }}` in text (respecting `}}` inside string literals), tokenizes and parses expressions with a Pratt parser, and evaluates their taint over the syntax tree. |
 | `taint.py` | The catalog of attacker-controlled contexts (`github.event.issue.title`, `github.head_ref`, ...), which events fill each one, and how a set of triggers turns a taint into a severity and confidence. |
@@ -37,6 +38,7 @@ flowchart LR
 | `baseline.py` | Fingerprint-based comparison with an earlier JSON report (`--baseline`, `compare`). |
 | `fix.py` | `actaudit fix`: shell-aware rewriting of AA001 findings, with verification. |
 | `benchmark.py` | Scores the analyzer against the annotated fixture corpus in `tests/fixtures/`. |
+| `banner.py` | `actaudit banner`: the eye as terminal pixel art (24-bit colour, two pixels per cell), an ASCII fallback, and the animated SVG at the top of the README. |
 
 ## The analysis
 
