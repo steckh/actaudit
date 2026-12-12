@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.svg" width="768" alt="actaudit: a giant pixel-art eye watching over the name. Static security auditor for GitHub Actions.">
+  <img src="docs/assets/banner.svg" width="768" alt="actaudit: a giant neon pixel-art eye with a slit pupil, watching over the name. Static security auditor for GitHub Actions.">
 </p>
 
 # actaudit
@@ -354,6 +354,7 @@ src/actaudit/
   cli.py           command-line interface
   config.py        the per-repository config file (.github/actaudit.yml)
   banner.py        the eye: terminal pixel art, ASCII fallback and the README's SVG
+  eye_art.py       the eye's pixels and palette
 lab/               deliberately vulnerable and fixed demo repositories
 tests/             unit, end-to-end and regression tests; tests/fixtures is the annotated corpus
 docs/              rules, architecture, threat model, methodology, limitations, research

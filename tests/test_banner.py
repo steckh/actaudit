@@ -4,7 +4,7 @@ import io
 import xml.etree.ElementTree as ET
 
 from actaudit import cli
-from actaudit.banner import PUPIL, Eye, ascii_rows, render, render_svg, show
+from actaudit.banner import ART, Eye, ascii_rows, render, render_svg, resample, show
 
 from .conftest import REPO_ROOT
 
@@ -20,14 +20,34 @@ def _text(stream: io.TextIOWrapper) -> str:
 
 def test_eye_geometry():
     eye = Eye(1.0)
-    assert (eye.width, eye.height) == (90, 46)
+    assert (eye.width, eye.height) == (144, 44)
     grid = eye.grid()
-    centre = grid[round(eye.cy)][round(eye.cx)]
-    assert centre == PUPIL
-    assert grid[0][0] is None and grid[-1][-1] is None  # transparent around the eye
+    assert grid == resample(ART, 144, 44) == ART  # at full size the art is drawn as it is
+    assert grid[round(eye.cy)][round(eye.cx)] is None  # the slit pupil is open
+    assert sum(c is not None for row in grid for c in row) > 1500
+    assert Eye(1.37).height % 2 == 0  # two pixels per terminal row at any size
+
+
+def test_blink_closes_to_a_lid_line():
+    eye = Eye(1.0)
     closed = eye.grid(openness=0.0)
-    assert PUPIL not in {c for row in closed for c in row}  # shut: no iris showing
-    assert Eye(1.5).height % 2 == 0  # two pixels per terminal row at any size
+    middle = [row[round(eye.cx)] for row in closed]
+    assert [y for y, c in enumerate(middle) if c is not None] == [23, 24]  # one line, two pixels thick
+    half = eye.grid(openness=0.5)
+    lit = [y for y, row in enumerate(half) if row[round(eye.cx) - 12] is not None]
+    assert lit and min(lit) > 8 and max(lit) < 36  # squeezed towards the centre
+
+
+def test_glitch_tears_rows_and_sweep_lights_them():
+    eye = Eye(1.0)
+    still = eye.grid()
+    torn = eye.grid(glitch=1)
+    changed = [y for y in range(eye.height) if torn[y] != still[y]]
+    assert 1 <= len(changed) <= 18 and eye.grid(glitch=1) == torn  # repeatable
+    lit = eye.grid(sweep=0.5)
+    pairs = [(a, b) for ra, rb in zip(still, lit, strict=True) for a, b in zip(ra, rb, strict=True)]
+    assert all((a is None) == (b is None) for a, b in pairs)
+    assert any(a is not None and sum(b) > sum(a) for a, b in pairs)
 
 
 def test_plain_ascii_banner_when_the_output_cannot_take_unicode():
@@ -58,9 +78,11 @@ def test_still_colour_banner_has_the_name():
 
 
 def test_ascii_eye_keeps_the_pupil_dark():
-    rows = ascii_rows(Eye(1.0).grid())
-    middle = rows[len(rows) // 2]
-    assert middle[len(middle) // 2] == " " and "@" in "".join(rows)
+    eye = Eye(1.0)
+    rows = ascii_rows(eye.grid())
+    assert rows[round(eye.cy) // 2][round(eye.cx)] == " "
+    plain = ascii_rows(Eye(2.0).grid(), 2)
+    assert plain[round(eye.cy) // 2][round(eye.cx)] == " " and len(set("".join(plain)) - {" "}) >= 5  # shading
 
 
 def test_render_lines_fit_the_eye():
@@ -74,7 +96,7 @@ def test_svg_is_valid_animated_and_accessible():
     root = ET.fromstring(svg)
     assert root.tag.endswith("svg")
     assert "actaudit" in root.find("{http://www.w3.org/2000/svg}title").text
-    assert "prefers-reduced-motion" in svg and "@keyframes look" in svg
+    assert "prefers-reduced-motion" in svg and "@keyframes blink" in svg and "@keyframes t0" in svg
     assert "<script" not in svg  # GitHub strips scripts; the animation is CSS only
 
 

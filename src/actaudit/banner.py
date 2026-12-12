@@ -1,13 +1,15 @@
 """The actaudit banner: a giant watching eye over the name.
 
-`actaudit banner` draws it in the terminal: pixel art in 24-bit colour, two pixels per character cell with "▀"
-(foreground = upper pixel, background = lower), animated on an interactive terminal, and plain ASCII where colour
-isn't available. `actaudit banner --svg FILE` writes the vector version used in the README.
+`actaudit banner` draws it in the terminal: the pixel-art eye of the actaudit banner image (eye_art.py) in 24-bit
+colour, two pixels per character cell with "▀" (foreground = upper pixel, background = lower). On an interactive
+terminal it opens, a light sweeps across it, it glitches and it blinks; without colour it is plain ASCII.
+`actaudit banner --svg FILE` writes the animated vector version used in the README.
 """
 
 from __future__ import annotations
 
 import math
+import random
 import shutil
 import sys
 import time
@@ -15,16 +17,14 @@ from collections.abc import Callable
 from typing import TextIO
 
 from . import __version__
+from .eye_art import PALETTE, ROWS
 
 Color = tuple[int, int, int]
 Grid = list[list["Color | None"]]
 
 BRAND = ((0, 255, 200), (40, 160, 255), (150, 90, 255), (255, 60, 170))  # cyan -> blue -> violet -> pink
-SCLERA: Color = (226, 230, 245)
-PUPIL: Color = (4, 4, 12)
-LIMBUS: Color = (22, 16, 48)
-GLINT: Color = (255, 255, 255)
-GREY: Color = (120, 130, 150)
+CYAN: Color = (0, 255, 220)
+PINK: Color = (255, 60, 170)
 TAGLINE = f"static security auditor for GitHub Actions  ·  v{__version__}"
 
 LETTERS = {
@@ -55,98 +55,97 @@ def mix(a: Color, b: Color, t: float) -> Color:
     return (round(a[0] + (b[0] - a[0]) * t), round(a[1] + (b[1] - a[1]) * t), round(a[2] + (b[2] - a[2]) * t))
 
 
+_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def _decode() -> Grid:
+    palette = [(int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)) for h in PALETTE]
+    return [[None if ch == " " else palette[_ALPHABET.index(ch)] for ch in row] for row in ROWS]
+
+
+ART: Grid = _decode()
+ART_WIDTH, ART_HEIGHT = len(ART[0]), len(ART)
+_CX, _CY, _HALF = 73.5, 24.0, 60.0  # the pupil's centre and the almond's half width, in art pixels
+
+
+def resample(grid: Grid, width: int, height: int) -> Grid:
+    """Scale pixel art: each new pixel is the mean of the brighter half of the coloured pixels it covers, or
+    transparent when fewer than 40% of them are coloured (so the dark seams and the pupil stay open)."""
+    sh, sw = len(grid), len(grid[0])
+    out: Grid = []
+    for y in range(height):
+        y0 = int(y * sh / height)
+        y1 = max(y0 + 1, math.ceil((y + 1) * sh / height - 1e-9))
+        row: list[Color | None] = []
+        for x in range(width):
+            x0 = int(x * sw / width)
+            x1 = max(x0 + 1, math.ceil((x + 1) * sw / width - 1e-9))
+            box = [grid[j][i] for j in range(y0, min(y1, sh)) for i in range(x0, min(x1, sw))]
+            lit = sorted((c for c in box if c is not None), key=sum)
+            if not lit or len(lit) < 0.4 * len(box):
+                row.append(None)
+                continue
+            lit = lit[len(lit) // 2:]
+            row.append((round(sum(c[0] for c in lit) / len(lit)), round(sum(c[1] for c in lit) / len(lit)),
+                        round(sum(c[2] for c in lit) / len(lit))))
+        out.append(row)
+    return out
+
+
 class Eye:
-    """An almond eye with a glowing iris, lashes and an aura, drawn on a pixel grid. `scale` 1 is 90x46 pixels."""
+    """The neon eye of the actaudit banner, with a slit pupil and glitch streaks. `scale` 1 is 144x44 pixels."""
 
     def __init__(self, scale: float = 1.0):
-        s = self.s = scale
-        self.width = round(90 * s)
-        self.height = round(46 * s) // 2 * 2  # even: two pixels per terminal row
-        self.cx, self.cy = self.width / 2, 25.0 * s
-        self.half_width = 38.0 * s
-        self.upper, self.lower = 15.5 * s, 14.0 * s  # lid heights at the centre, fully open
-        self.radius = 16.5 * s  # a little larger than the opening, so the lids cut the iris: a hard stare
+        self.s = scale
+        self.width = max(8, round(ART_WIDTH * scale))
+        self.height = max(2, round(ART_HEIGHT * scale) // 2 * 2)  # even: two pixels per terminal row
+        sx, self.sy = self.width / ART_WIDTH, self.height / ART_HEIGHT
+        self.cx, self.cy, self.half = _CX * sx, _CY * self.sy, _HALF * sx
+        self.pixels = resample(ART, self.width, self.height)
 
-    def lids(self, x: float, openness: float) -> tuple[float, float]:
-        s = max(0.0, 1 - (x / self.half_width) ** 2) ** 0.85
-        return -self.upper * openness * s, self.lower * openness * s
+    def _pixel(self, py: int, px: int) -> Color | None:
+        return self.pixels[py][px] if 0 <= py < self.height and 0 <= px < self.width else None
 
-    def lashes(self, openness: float) -> set[tuple[int, int]]:
-        """Upper lashes: short strokes splaying outward from the lid line."""
-        pixels: set[tuple[int, int]] = set()
-        w = self.half_width
-        for i in range(13):
-            x0 = -0.82 * w + i * (1.64 * w / 12)
-            top, _ = self.lids(x0, openness)
-            dx, dy = x0 / w * 0.9, -1.0
-            norm = math.hypot(dx, dy)
-            dx, dy = dx / norm, dy / norm
-            length = (3.0 + 3.0 * (1 - abs(x0) / w)) * self.s
-            for step in range(int(length * 4) + 1):
-                t = step / 4
-                px, py = x0 + dx * t + self.cx, top - 1.5 * self.s + dy * t + self.cy
-                for wx in range(max(1, round(self.s - 0.2))):  # thicker strokes when scaled up
-                    pixels.add((int(px) + wx, int(py)))
-        return pixels
+    def lid(self, px: float) -> Color:
+        """The closed lid: a line in the brand gradient across the almond."""
+        return gradient((px - self.cx + self.half) / (2 * self.half))
 
-    def iris(self, dx: float, dy: float) -> Color | None:
-        """Iris, pupil and glints, relative to the iris centre; None outside the iris."""
-        r = math.hypot(dx, dy)
-        rn = r / self.radius
-        if rn >= 1:
-            return None
-        s = self.s
-        if math.hypot(dx + 5.5 * s, dy + 5.5 * s) < 2.3 * s or math.hypot(dx - 4.5 * s, dy - 4.0 * s) < 1.0 * s:
-            return GLINT
-        if rn < 0.36:
-            return PUPIL
-        if rn < 0.42:
-            return mix((0, 255, 225), (0, 200, 210), (rn - 0.36) / 0.06)  # glowing pupil edge
-        angle = math.atan2(dy, dx)
-        fibres = 0.80 + 0.20 * math.sin(angle * 28 + 3 * math.sin(angle * 7))
-        if abs(rn - 0.62) < 0.035:
-            fibres *= 1.25  # collarette
-        color = shade(gradient((rn - 0.42) / 0.50), fibres)
-        if rn > 0.88:
-            color = mix(color, LIMBUS, (rn - 0.88) / 0.10)
-        return color
+    def tears(self, seed: int) -> dict[int, int]:
+        """A glitch: a few bands of rows torn sideways, as {row: shift in pixels}."""
+        rng = random.Random(seed)
+        torn: dict[int, int] = {}
+        for _ in range(rng.randint(1, 3)):
+            top = rng.randrange(self.height)
+            shift = rng.choice((-1, 1)) * max(1, round(rng.randint(3, 10) * self.s))
+            for py in range(top, min(self.height, top + rng.randint(1, 3) * max(1, round(2 * self.sy)))):
+                torn[py] = shift
+        return torn
 
-    def pixel(self, px: int, py: int, openness: float, gaze: float, lashes: set[tuple[int, int]],
-              *, with_iris: bool = True, lid_shadow: bool = True) -> Color | None:
-        s, w = self.s, self.half_width
-        x, y = px + 0.5 - self.cx, py + 0.5 - self.cy
-        top, bottom = self.lids(x, openness)
-        if abs(x) < w and top < y < bottom:
-            k = min(1.0, 0.42 + (y - top) / (7 * s)) * min(1.0, 0.72 + (bottom - y) / (8 * s)) if lid_shadow else 1.0
-            if with_iris:
-                color = self.iris(x - gaze * s, y - 0.5 * s)
-                if color is not None:
-                    return color if color == GLINT else shade(color, k)
-            corner = 0.78 + 0.22 * max(0.0, 1 - (x / w) ** 2)
-            return shade(SCLERA, k * corner)
-        if (px, py) in lashes:
-            return shade(gradient((x + w) / (2 * w)), 0.95)
-        if abs(x) >= w:
-            d, above = math.hypot(abs(x) - w, y), y < 0
-        else:
-            d, above = (top - y, True) if y <= top else (y - bottom, False)
-        if d <= 1.3 * s:  # the lid line, in the brand gradient
-            return shade(gradient((x + w) / (2 * w)), 1.0 if above else 0.65)
-        if d <= 7 * s:  # a soft glow around the eye
-            glow = (1 - (d - 1.3 * s) / (5.7 * s)) ** 2 * 0.42
-            if glow > 0.05:
-                return shade(gradient((x + w) / (2 * w)), glow)
-        return None
-
-    def grid(self, openness: float = 1.0, gaze: float = 0.0, **options: bool) -> Grid:
-        lashes = self.lashes(openness)
-        return [[self.pixel(px, py, openness, gaze, lashes, **options) for px in range(self.width)]
-                for py in range(self.height)]
-
-    def iris_grid(self) -> Grid:
-        """Just the iris, centred, unclipped by the lids (the SVG clips and moves it)."""
-        return [[self.iris(px + 0.5 - self.cx, py + 0.5 - self.cy - 0.5 * self.s) for px in range(self.width)]
-                for py in range(self.height)]
+    def grid(self, openness: float = 1.0, glitch: int | None = None, sweep: float | None = None) -> Grid:
+        """The eye, `openness` 0 (shut) to 1; torn by glitch number `glitch`; lit by a band of light at `sweep`
+        (0 is the left edge, 1 the right)."""
+        torn = self.tears(glitch) if glitch is not None else {}
+        line = max(1.0, self.sy)  # half the lid line's thickness
+        out: Grid = []
+        for py in range(self.height):
+            y = py + 0.5 - self.cy
+            shift = torn.get(py, 0)
+            row: list[Color | None] = []
+            for px in range(self.width):
+                # blink: inside the almond, rows are squeezed towards the centre line
+                w = max(0.0, 1 - ((px + 0.5 - self.cx) / self.half) ** 2) ** 0.5
+                o = 1 - (1 - openness) * w
+                if o < 0.08:
+                    color = self.lid(px) if abs(y) < line else None
+                else:
+                    color = self._pixel(math.floor(self.cy + y / o), px - shift)
+                if color is not None and shift:
+                    color = mix(color, CYAN if shift < 0 else PINK, 0.45)
+                if color is not None and sweep is not None:
+                    color = shade(color, 1 + 0.45 * math.exp(-((px - sweep * self.width) / (10 * self.s)) ** 2))
+                row.append(color)
+            out.append(row)
+        return out
 
 
 # ── terminal output ──────────────────────────────────────────────────────────────────────────────
@@ -184,18 +183,21 @@ def ansi_rows(grid: Grid) -> list[str]:
 _RAMP = " .:-=+*#%@"
 
 
-def ascii_rows(grid: Grid) -> list[str]:
-    """Plain ASCII for terminals without colour: brightness picks the character, so the pupil stays dark."""
+def ascii_rows(grid: Grid, k: int = 1) -> list[str]:
+    """Plain ASCII for terminals without colour. Each character covers k x 2k pixels; how much of it is lit, and how
+    brightly, picks the character, so solid parts read as `@` and the pupil and the seams stay open."""
     rows = []
-    for py in range(0, len(grid), 2):
+    for py in range(0, len(grid) - 2 * k + 1, 2 * k):
         line = []
-        for top, bottom in zip(grid[py], grid[py + 1], strict=True):
-            colors = [c for c in (top, bottom) if c is not None]
-            if not colors:
+        for px in range(0, len(grid[0]) - k + 1, k):
+            box = [grid[y][x] for y in range(py, py + 2 * k) for x in range(px, px + k)]
+            lit = [c for c in box if c is not None]
+            if len(lit) * 4 < len(box):
                 line.append(" ")
                 continue
-            light = sum(0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] for c in colors) / (255 * len(colors))
-            line.append(_RAMP[min(len(_RAMP) - 1, round(light * (len(_RAMP) - 1)))])
+            light = sum(0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] for c in lit) / (255 * len(lit))
+            value = min(1.0, (len(lit) / len(box)) ** 0.7 * (0.35 + light * 1.4))
+            line.append(_RAMP[max(1, round(value * (len(_RAMP) - 1)))])
         rows.append("".join(line).rstrip())
     return rows
 
@@ -237,15 +239,21 @@ def _gradient_text(text: str) -> str:
 
 
 def fit_scale(columns: int, lines: int) -> float:
-    """The biggest eye that fits beside the name in this terminal; the eye is the point."""
-    return max(0.6, min(1.8, (columns - 4) / 90, (lines - 12) / 23))
+    """The biggest eye that fits in this terminal, with the name below it; the eye is the point."""
+    return max(0.4, min(1.5, (columns - 4) / ART_WIDTH, (lines - 11) / (ART_HEIGHT / 2)))
 
 
-def render(eye: Eye, *, color: bool, unicode: bool = True, openness: float = 1.0, gaze: float = 0.0) -> list[str]:
+PLAIN_SCALE = 0.53  # the plain ASCII eye is 76 columns wide: it fits a standard terminal
+
+
+def render(eye: Eye, *, color: bool, unicode: bool = True, openness: float = 1.0, glitch: int | None = None,
+           sweep: float | None = None) -> list[str]:
     """The whole banner: eye, name and tagline, as lines. Without colour, `unicode=False` keeps it pure ASCII."""
     color = color and unicode  # the colour version is drawn with block characters
-    grid = eye.grid(openness, gaze)
-    eye_lines = ansi_rows(grid) if color else ascii_rows(grid)
+    if color:
+        eye_lines = ansi_rows(eye.grid(openness, glitch, sweep))
+    else:  # sampled twice as finely, so each character can show how much of it is lit
+        eye_lines = ascii_rows(Eye(eye.s * 2).grid(openness, glitch, sweep), 2)
     logo = logo_rows(color, unicode)
     logo_width = max(len(r) for r in _logo_glyphs())
     lines = ["  " + row for row in eye_lines]
@@ -266,13 +274,13 @@ def _can_print(stream: TextIO, text: str) -> bool:
     return True
 
 
-# Open, look left, look right, back, blink: (openness, gaze, seconds to hold)
+# It opens, a light sweeps across it, it glitches, and it blinks: (openness, sweep, glitch, seconds to hold)
 FRAMES = (
-    [(o, 0.0, 0.045) for o in (0.0, 0.08, 0.2, 0.38, 0.6, 0.82, 0.96, 1.0)] + [(1.0, 0.0, 0.6)]
-    + [(1.0, -g, 0.03) for g in (2, 4, 6, 7)] + [(1.0, -7.5, 0.55)]
-    + [(1.0, g, 0.03) for g in (-5, -2, 1, 4, 6, 7)] + [(1.0, 7.5, 0.55)]
-    + [(1.0, g, 0.03) for g in (5, 3, 1)] + [(1.0, 0.0, 0.3)]
-    + [(o, 0.0, 0.03) for o in (0.6, 0.15, 0.6)] + [(1.0, 0.0, 0.0)]
+    [(o, None, None, 0.045) for o in (0.0, 0.1, 0.25, 0.45, 0.7, 0.9, 1.0)] + [(1.0, None, None, 0.35)]
+    + [(1.0, -0.1 + 1.2 * i / 15, None, 0.03) for i in range(16)] + [(1.0, None, None, 0.3)]
+    + [(1.0, None, 1, 0.07), (1.0, None, None, 0.05), (1.0, None, 2, 0.05), (1.0, None, 3, 0.06)]
+    + [(1.0, None, None, 0.35)]
+    + [(o, None, None, 0.035) for o in (0.55, 0.15, 0.0, 0.3, 0.7)] + [(1.0, None, None, 0.0)]
 )
 
 
@@ -282,7 +290,7 @@ def show(stream: TextIO, *, color: bool, animate: bool, scale: float | None = No
     color = color and unicode
     if scale is None:
         size = shutil.get_terminal_size((96, 40))
-        scale = fit_scale(size.columns, size.lines) if color else 0.84  # plain: fits 80 columns
+        scale = fit_scale(size.columns, size.lines) if color else PLAIN_SCALE
     eye = Eye(scale)
     stream.write("\n")
     if not (color and animate):
@@ -291,8 +299,8 @@ def show(stream: TextIO, *, color: bool, animate: bool, scale: float | None = No
     eye_height = eye.height // 2
     stream.write("\x1b[?25l")  # hide the cursor while the eye moves
     try:
-        for i, (openness, gaze, hold) in enumerate(FRAMES):
-            lines = render(eye, color=True, openness=openness, gaze=gaze)[:eye_height]
+        for i, (openness, sweep, glitch, hold) in enumerate(FRAMES):
+            lines = render(eye, color=True, openness=openness, glitch=glitch, sweep=sweep)[:eye_height]
             if i:
                 stream.write(f"\x1b[{eye_height}F")
             stream.write("".join(line + "\x1b[K\n" for line in lines))
@@ -344,86 +352,86 @@ _BOX = {
 }
 
 
+_TEARS = ((1, 30), (3, 34))  # glitch number, and when it shows (percent of the loop)
+
+
 def render_svg() -> str:
-    """The banner as an animated SVG: the iris looks around and the eye blinks (still with reduced motion)."""
+    """The banner as an animated SVG: the eye blinks and glitches now and then (still with reduced motion)."""
     eye = Eye(1.0)
-    p = 8  # SVG units per pixel; a terminal cell is p wide and 2p tall
+    p, q = 5, 8  # SVG units per eye pixel; per logo cell (a terminal cell is q wide and 2q tall)
     margin, bar = 24, 30
     width = eye.width * p + 2 * margin
-    eye_top = bar + 12
+    eye_top = bar + 14
     glyphs = _logo_glyphs()
     logo_width = max(len(r) for r in glyphs)
-    logo_top = eye_top + eye.height * p + 14
-    logo_left = (width - logo_width * p) / 2
-    tag_y = logo_top + 6 * 2 * p + 30
+    logo_top = eye_top + eye.height * p + 18
+    logo_left = (width - logo_width * q) / 2
+    tag_y = logo_top + 6 * 2 * q + 30
     height = tag_y + 26
-    cx, cy = margin + eye.cx * p, eye_top + eye.cy * p
+    cy = eye_top + eye.cy * p
     stops = "".join(f'<stop offset="{i / (len(BRAND) - 1):g}" stop-color="{_hex(c)}"/>' for i, c in enumerate(BRAND))
     dim = "".join(f'<stop offset="{i / (len(BRAND) - 1):g}" stop-color="{_hex(shade(c, 0.45))}"/>'
                   for i, c in enumerate(BRAND))
 
-    # the almond opening, for clipping the iris and the lid shadow
-    points = []
-    for i in range(81):
-        x = -eye.half_width + i * eye.half_width / 40
-        points.append((x, eye.lids(x, 1.0)[0]))
-    for i in range(80, -1, -1):
-        x = -eye.half_width + i * eye.half_width / 40
-        points.append((x, eye.lids(x, 1.0)[1]))
-    almond = " ".join(f"{cx + x * p:.1f},{cy + y * p:.1f}" for x, y in points)
+    # the almond blinks; the glitch streaks beside it stay put
+    still = eye.grid()
+    inner = [abs(px + 0.5 - eye.cx) < eye.half * 0.8 for px in range(eye.width)]
+    almond = [[c if inner[px] else None for px, c in enumerate(row)] for row in still]
+    streaks = [[None if inner[px] else c for px, c in enumerate(row)] for row in still]
+
+    tears, keyframes = [], []
+    for n, (seed, at) in enumerate(_TEARS):
+        torn = eye.tears(seed)
+        grid = eye.grid(glitch=seed)
+        band = [[c if py in torn else None for c in row] for py, row in enumerate(grid)]
+        covers = "".join(f'<rect x="{margin:g}" y="{eye_top + py * p:g}" width="{eye.width * p:g}" height="{p:g}" '
+                         'fill="#0d1117"/>' for py in sorted(torn))
+        tears.append(f'<g class="tear t{n}">{covers}' + "".join(_rects(band, margin, eye_top, p)) + "</g>")
+        keyframes.append(f"@keyframes t{n}{{0%,{at}%{{opacity:0}}{at + 0.1:g}%,{at + 1.2:g}%{{opacity:1}}"
+                         f"{at + 1.3:g}%,100%{{opacity:0}}}}.t{n}{{animation:t{n} 8s linear infinite}}")
 
     logo = []
     for r, row in enumerate(glyphs):
-        y = logo_top + r * 2 * p
+        y = logo_top + r * 2 * q
         c = 0
         while c < len(row):
             if row[c] == "█":
                 run = 1
                 while c + run < len(row) and row[c + run] == "█":
                     run += 1
-                logo.append(f'<rect x="{logo_left + c * p:g}" y="{y:g}" width="{run * p:g}" height="{2 * p:g}"/>')
+                logo.append(f'<rect x="{logo_left + c * q:g}" y="{y:g}" width="{run * q:g}" height="{2 * q:g}"/>')
                 c += run
                 continue
             for x1, y1, x2, y2 in _BOX.get(row[c], ()):
-                x = logo_left + c * p
+                x = logo_left + c * q
                 logo.append(f'<path d="M{x + x1:g} {y + y1:g}L{x + x2:g} {y + y2:g}"/>')
             c += 1
 
-    look = 7 * p  # how far the iris travels
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width:g} {height:g}" width="{width:g}" '
         f'height="{height:g}" role="img" aria-labelledby="title">',
-        "<title id=\"title\">actaudit: a giant watching eye above the name. Static security auditor for GitHub "
-        "Actions.</title>",
+        "<title id=\"title\">actaudit: a giant neon pixel-art eye with a slit pupil, watching over the name. Static "
+        "security auditor for GitHub Actions.</title>",
         "<style>"
-        "@keyframes look{0%,16%{transform:translateX(0)}22%,38%{transform:translateX(-" + f"{look}" + "px)}"
-        "46%,62%{transform:translateX(" + f"{look}" + "px)}70%,100%{transform:translateX(0)}}"
-        "@keyframes blink{0%,86%,92%,100%{transform:scaleY(1)}89%{transform:scaleY(.08)}}"
-        f".iris{{animation:look 9s ease-in-out infinite}}"
-        f".eye{{transform-box:view-box;transform-origin:{cx:g}px {cy:g}px;animation:blink 9s infinite}}"
-        "@media (prefers-reduced-motion:reduce){.iris,.eye{animation:none}}"
+        "@keyframes blink{0%,88%,94%,100%{transform:scaleY(1)}91%{transform:scaleY(.05)}}"
+        f".lid{{transform-box:view-box;transform-origin:0 {cy:g}px;animation:blink 8s infinite}}"
+        ".tear{opacity:0}" + "".join(keyframes) +
+        "@media (prefers-reduced-motion:reduce){.lid,.tear{animation:none}}"
         "</style>",
         "<defs>",
         f'<linearGradient id="brand" gradientUnits="userSpaceOnUse" x1="{logo_left:g}" x2="{width - logo_left:g}" '
         f'y1="0" y2="0">{stops}</linearGradient>',
         f'<linearGradient id="brand-dim" gradientUnits="userSpaceOnUse" x1="{logo_left:g}" '
         f'x2="{width - logo_left:g}" y1="0" y2="0">{dim}</linearGradient>',
-        f'<clipPath id="opening"><polygon points="{almond}"/></clipPath>',
-        '<linearGradient id="lid" x1="0" x2="0" y1="0" y2="1">'
-        '<stop offset="0" stop-color="#000" stop-opacity=".58"/><stop offset=".32" stop-color="#000" '
-        'stop-opacity="0"/><stop offset=".8" stop-color="#000" stop-opacity="0"/>'
-        '<stop offset="1" stop-color="#000" stop-opacity=".3"/></linearGradient>',
         "</defs>",
         f'<rect width="{width:g}" height="{height:g}" rx="14" fill="#0d1117"/>',
         '<circle cx="22" cy="17" r="5" fill="#ff5f57"/><circle cx="40" cy="17" r="5" fill="#febc2e"/>'
         '<circle cx="58" cy="17" r="5" fill="#28c840"/>',
-        '<g class="eye" shape-rendering="crispEdges">',
-        *_rects(eye.grid(with_iris=False, lid_shadow=False), margin, eye_top, p),
-        '<g clip-path="url(#opening)">',
-        '<g class="iris">', *_rects(eye.iris_grid(), margin, eye_top, p), "</g>",
-        f'<rect x="{margin + (eye.cx - eye.half_width) * p:g}" y="{cy - eye.upper * p:g}" '
-        f'width="{eye.half_width * 2 * p:g}" height="{(eye.upper + eye.lower) * p:g}" fill="url(#lid)"/>',
-        "</g></g>",
+        '<g shape-rendering="crispEdges">',
+        *_rects(streaks, margin, eye_top, p),
+        '<g class="lid">', *_rects(almond, margin, eye_top, p), "</g>",
+        *tears,
+        "</g>",
         '<g fill="url(#brand)" shape-rendering="crispEdges">', *[e for e in logo if e.startswith("<rect")], "</g>",
         '<g stroke="url(#brand-dim)" stroke-width="1.3" fill="none">', *[e for e in logo if e.startswith("<path")],
         "</g>",

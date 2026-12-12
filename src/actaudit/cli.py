@@ -117,7 +117,7 @@ def build_parser() -> argparse.ArgumentParser:
     banner_cmd.add_argument("--still", action="store_true", help="draw the final frame without animating")
     banner_cmd.add_argument("--no-color", action="store_true", help="plain ASCII, no colour")
     banner_cmd.add_argument("--scale", type=float, metavar="N",
-                            help="size of the eye (1 is 90 columns wide; default: fit the terminal)")
+                            help="size of the eye (1 is 144 columns wide; default: fit the terminal)")
     banner_cmd.add_argument("--svg", metavar="FILE",
                             help="write the banner as an animated SVG instead ('-' for stdout)")
     return parser

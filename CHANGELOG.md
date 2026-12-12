@@ -66,8 +66,9 @@ and the project uses [semantic versioning](https://semver.org/).
 * Fuzz tests for the expression parser, the shell and JavaScript context scanners, and the whole pipeline on
   mutated workflows (`ACTAUDIT_FUZZ=N` runs N times more cases).
 * PyPI metadata: project links, Python version classifiers, and README links made absolute for PyPI.
-* `actaudit banner`: a giant watching eye over the name, as animated 24-bit terminal art with a plain ASCII
-  fallback; `--svg` writes the animated SVG shown in the README.
+* `actaudit banner`: a giant neon pixel-art eye with a slit pupil over the name, in 24-bit colour, that opens,
+  catches a sweep of light, glitches and blinks, with a plain ASCII fallback; `--svg` writes the animated SVG
+  shown in the README.
 * Taint now flows back out of composite actions and reusable workflows through their outputs, per caller.
 * An annotated fixture corpus (77 cases) and `python -m actaudit.benchmark` for precision and recall per rule.
 * Documentation: architecture, threat model, detection methodology, limitations, research notes; `SECURITY.md`,
