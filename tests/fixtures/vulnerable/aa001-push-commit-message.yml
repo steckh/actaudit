@@ -1,0 +1,8 @@
+# Commit messages on push are written by anyone who can get a commit merged or pushed.
+# rules: AA001
+on: push
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ github.event.head_commit.message }}"  # expect: AA001/high

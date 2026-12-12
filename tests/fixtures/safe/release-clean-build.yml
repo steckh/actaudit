@@ -1,0 +1,26 @@
+# Release built from a clean state: no cache restores, verified downloads.
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: actions/setup-go@v6  # expect: AA005/info
+        with:
+          cache: false
+      - run: |
+          curl -fsSLo tool.tar.gz https://example.dev/tool-1.4.2.tar.gz
+          echo "9f2c1d0e6b7a54f3c2e1d0b9a8f7e6d5c4b3a29180f7e6d5c4b3a2918f7e6d5c  tool.tar.gz" | sha256sum --check
+          npm ci && npm publish --provenance

@@ -1,0 +1,13 @@
+# gh pr checkout in a privileged workflow.
+# rules: AA002
+on: issue_comment
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.issue.number }}
+        run: |
+          gh pr checkout "$PR"  # expect: AA002/critical
+          ./bench.sh

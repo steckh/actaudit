@@ -1,0 +1,13 @@
+# A reusable workflow with no local callers: inputs are low, event fields depend on the caller (high).
+# rules: AA001
+on:
+  workflow_call:
+    inputs:
+      name:
+        type: string
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ inputs.name }}"  # expect: AA001/low
+      - run: echo "${{ github.event.pull_request.title }}"  # expect: AA001/high

@@ -1,0 +1,12 @@
+# Contexts an outsider can't set.
+on: pull_request_target
+permissions:
+  contents: read
+jobs:
+  info:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "${{ github.repository }} ${{ github.sha }} ${{ github.run_id }}"
+          echo "${{ runner.os }} ${{ vars.REGION }} ${{ github.event.pull_request.number }}"
+          echo "${{ github.event.pull_request.base.ref }}"

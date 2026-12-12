@@ -1,0 +1,8 @@
+# `}}` inside a quoted literal must not end the expression early.
+# rules: AA001
+on: issues
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ format('}} {0}', github.event.issue.title) }}"  # expect: AA001/critical

@@ -1,0 +1,11 @@
+# Classic pwn request: checks out the fork's head and installs its dependencies.
+# rules: AA002
+on: pull_request_target
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}  # expect: AA002/critical
+      - run: npm ci && npm run build

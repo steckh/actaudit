@@ -1,0 +1,13 @@
+# A step-level env value replaces the job-level one with a trusted value.
+# rules: AA001
+on: issues
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    env:
+      NAME: ${{ github.event.issue.title }}
+    steps:
+      - env:
+          NAME: release
+        run: echo "${{ env.NAME }}"
+      - run: echo "${{ env.NAME }}"  # expect: AA001/critical

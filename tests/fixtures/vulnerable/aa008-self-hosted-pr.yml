@@ -1,0 +1,7 @@
+# rules: AA008
+on: pull_request
+jobs:
+  test:
+    runs-on: [self-hosted, linux]  # expect: AA008/medium
+    steps:
+      - run: make test

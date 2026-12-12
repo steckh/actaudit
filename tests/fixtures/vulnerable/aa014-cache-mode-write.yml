@@ -1,0 +1,11 @@
+# Undoes the read-only cache GitHub gives pull_request_target runs.
+# rules: AA014
+on: pull_request_target
+cache-mode: write  # expect: AA014/medium
+permissions:
+  contents: read
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo labelling

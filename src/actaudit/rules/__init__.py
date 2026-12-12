@@ -5,10 +5,13 @@ from __future__ import annotations
 from .artifact_poisoning import ArtifactPoisoning
 from .base import Options, Rule, RuleInfo
 from .bot_check import SpoofableBotCheck
+from .cache_poisoning import CachePoisoning
 from .credential_persistence import CredentialPersistence
+from .dependencies import MutableDependencyChain, PinCommentMismatch
 from .env_injection import EnvInjection
 from .hardcoded_secrets import HardcodedSecret
 from .permissions import ExcessivePermissions
+from .remote_script import RemoteScriptExecution
 from .secrets_exposure import SecretsExposure
 from .self_hosted import SelfHostedRunner
 from .template_injection import TemplateInjection
@@ -27,6 +30,10 @@ RULES: tuple[Rule, ...] = (
     CredentialPersistence(),
     HardcodedSecret(),
     SpoofableBotCheck(),
+    MutableDependencyChain(),
+    PinCommentMismatch(),
+    CachePoisoning(),
+    RemoteScriptExecution(),
 )
 
 

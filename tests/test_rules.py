@@ -56,6 +56,7 @@ def test_checkout_via_env_and_shell(repo):
             steps:
               - run: |
                   git fetch origin "$HEAD"
+                  git checkout FETCH_HEAD
                   ./build.sh
           b:
             runs-on: ubuntu-latest
@@ -64,7 +65,7 @@ def test_checkout_via_env_and_shell(repo):
               - run: make
     """)
     found = repo.findings("AA002")
-    assert sorted(f.location.line for f in found) == [9, 14]
+    assert sorted(f.location.line for f in found) == [9, 15]
     assert all(f.severity is Severity.CRITICAL for f in found)
 
 

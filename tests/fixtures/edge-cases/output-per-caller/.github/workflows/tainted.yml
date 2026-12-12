@@ -1,0 +1,12 @@
+# rules: AA001
+on: issues
+jobs:
+  call:
+    uses: ./.github/workflows/echo.yml
+    with:
+      text: ${{ github.event.issue.title }}
+  use:
+    needs: call
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ needs.call.outputs.text }}"  # expect: AA001/critical

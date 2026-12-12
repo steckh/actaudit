@@ -1,0 +1,13 @@
+# rules: AA001
+name: Issue metadata
+outputs:
+  title:
+    value: ${{ steps.read.outputs.title }}
+runs:
+  using: composite
+  steps:
+    - id: read
+      shell: bash
+      env:
+        TITLE: ${{ github.event.issue.title }}
+      run: echo "title=$TITLE" >> "$GITHUB_OUTPUT"

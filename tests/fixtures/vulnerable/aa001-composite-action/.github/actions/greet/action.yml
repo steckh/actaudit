@@ -1,0 +1,10 @@
+# rules: AA001
+name: Greet
+inputs:
+  who:
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "Thanks for ${{ inputs.who }}"  # expect: AA001/critical

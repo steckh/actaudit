@@ -1,0 +1,8 @@
+# Passes an issue title into a local reusable workflow.
+# rules: AA001
+on: issues
+jobs:
+  call:
+    uses: ./.github/workflows/notify.yml
+    with:
+      message: ${{ github.event.issue.title }}

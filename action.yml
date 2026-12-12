@@ -10,7 +10,7 @@ inputs:
     description: Directory or file to scan
     default: "."
   format:
-    description: Report format (sarif, json or text)
+    description: Report format (sarif, json, text, compact, html or github)
     default: sarif
   output:
     description: File to write the report to
@@ -24,6 +24,9 @@ inputs:
   args:
     description: Extra arguments, e.g. `--ignore AA005 --trust-owner my-org`
     default: ""
+  annotations:
+    description: Also annotate findings on the changed lines of pull requests (`true` or `false`)
+    default: "true"
 
 outputs:
   report:
@@ -51,9 +54,14 @@ runs:
         MIN_SEVERITY: ${{ inputs.min-severity }}
         FAIL_ON: ${{ inputs.fail-on }}
         EXTRA_ARGS: ${{ inputs.args }}
+        ANNOTATIONS: ${{ inputs.annotations }}
       run: |
         echo "report=$OUTPUT" >> "$GITHUB_OUTPUT"
         read -r -a extra <<< "$EXTRA_ARGS"
+        if [[ "$ANNOTATIONS" == "true" && "$FORMAT" != "github" ]]; then
+          "$RUNNER_TEMP/actaudit-venv/bin/actaudit" scan "$SCAN_PATH" --format github \
+            --min-severity "$MIN_SEVERITY" --fail-on none "${extra[@]}" || true
+        fi
         "$RUNNER_TEMP/actaudit-venv/bin/actaudit" scan "$SCAN_PATH" \
           --format "$FORMAT" --output "$OUTPUT" \
           --min-severity "$MIN_SEVERITY" --fail-on "$FAIL_ON" "${extra[@]}"

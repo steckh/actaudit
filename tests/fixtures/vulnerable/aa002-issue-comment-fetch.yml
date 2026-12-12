@@ -1,0 +1,13 @@
+# A slash command that fetches the PR's merge ref with git and runs its Makefile.
+# rules: AA002
+on: issue_comment
+jobs:
+  test:
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/test')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          git fetch origin pull/${{ github.event.issue.number }}/merge:pr  # expect: AA002/critical
+          git checkout pr
+          make test

@@ -1,0 +1,32 @@
+# The fix for GHSL-2024-178: the artifact goes next to the checkout (`../`), or to /tmp, so it can't replace
+# package.json or scripts that later steps run. Its contents are still untrusted, hence informational.
+# rules: AA003
+on:
+  workflow_run:
+    workflows: [PR - Docker build test]
+    types: [completed]
+jobs:
+  testRoute:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Fetch Docker image
+        uses: dawidd6/action-download-artifact@v6  # expect: AA003/info
+        with:
+          workflow: ${{ github.event.workflow_run.workflow_id }}
+          run_id: ${{ github.event.workflow_run.id }}
+          name: docker-image
+          path: ../artifacts-${{ github.run_id }}
+      - name: Import Docker image
+        working-directory: ../artifacts-${{ github.run_id }}
+        run: zstd -d --stdout rsshub.tar.zst | docker load
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2  # expect: AA003/info
+        with:
+          name: results
+          path: /tmp/results
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Install dependencies (pnpm)
+        run: pnpm i

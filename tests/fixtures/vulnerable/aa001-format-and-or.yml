@@ -1,0 +1,10 @@
+# Text-preserving functions and || keep the taint.
+# rules: AA001
+on: issues
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ format('Issue {0}', github.event.issue.title) }}"  # expect: AA001/critical
+      - run: echo "${{ github.event.issue.body || 'empty' }}"  # expect: AA001/critical
+      - run: echo '${{ toJSON(github.event.issue) }}'  # expect: AA001/critical

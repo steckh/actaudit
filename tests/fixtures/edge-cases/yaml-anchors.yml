@@ -1,0 +1,15 @@
+# Taint carried through a YAML anchor and alias.
+# rules: AA001
+on: issues
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    env: &shared
+      TITLE: ${{ github.event.issue.title }}
+    steps:
+      - run: echo "${{ env.TITLE }}"  # expect: AA001/critical
+  b:
+    runs-on: ubuntu-latest
+    env: *shared
+    steps:
+      - run: echo "${{ env.TITLE }}"  # expect: AA001/critical

@@ -1,0 +1,14 @@
+# A label gate lowers severity by one: a PR can be updated after it was labelled.
+# rules: AA002
+on:
+  pull_request_target:
+    types: [labeled]
+jobs:
+  e2e:
+    if: contains(github.event.pull_request.labels.*.name, 'safe-to-test')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}  # expect: AA002/high
+      - run: npm test

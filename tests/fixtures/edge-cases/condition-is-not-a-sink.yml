@@ -1,0 +1,10 @@
+# Untrusted text in `if:` is evaluated, not executed.
+# rules: AA001
+on: issue_comment
+jobs:
+  t:
+    if: contains(github.event.comment.body, '/run') || github.event.comment.body == '/go'
+    runs-on: ubuntu-latest
+    steps:
+      - if: ${{ github.event.comment.body != '' }}
+        run: echo ok

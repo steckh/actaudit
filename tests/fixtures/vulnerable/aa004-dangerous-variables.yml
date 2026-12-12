@@ -1,0 +1,11 @@
+# rules: AA004
+on: pull_request_target
+env:
+  ACTIONS_ALLOW_UNSECURE_COMMANDS: true  # expect: AA004/high
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          NODE_OPTIONS: ${{ github.event.pull_request.body }}  # expect: AA004/critical
+        run: node --version

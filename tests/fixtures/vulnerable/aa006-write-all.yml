@@ -1,0 +1,8 @@
+# rules: AA006
+on: push
+permissions: write-all  # expect: AA006/high
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make

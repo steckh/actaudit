@@ -1,0 +1,16 @@
+# boolean and choice inputs can't carry arbitrary text.
+on:
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        type: boolean
+      target:
+        type: choice
+        options: [staging, production]
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - run: ./deploy --target ${{ inputs.target }} --dry-run=${{ inputs.dry-run }}

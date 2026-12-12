@@ -1,0 +1,14 @@
+# The recommended pattern: untrusted text reaches the script only as an environment variable.
+on: issues
+permissions:
+  issues: write
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TITLE: ${{ github.event.issue.title }}
+          BODY: ${{ github.event.issue.body }}
+        run: |
+          echo "New issue - $TITLE"
+          printf '%s\n' "$BODY" | ./scripts/classify

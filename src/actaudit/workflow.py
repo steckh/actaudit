@@ -39,6 +39,11 @@ class UsesRef:
         return f"{self.owner}/{self.repo}".lower()
 
     @property
+    def self_repository(self) -> bool:
+        """`uses: $/path`: this repository at the running commit, never what was checked out into the workspace."""
+        return self.kind == "local" and self.raw.startswith("$/")
+
+    @property
     def name(self) -> str:
         """owner/repo[/path], lower-cased, without the ref."""
         return f"{self.slug}/{self.subpath}".lower() if self.subpath else self.slug
@@ -164,12 +169,20 @@ def load_jobs(doc: Document) -> list[Job]:
 
     jobs = []
     for job_id, node in as_map(doc.data.get("jobs")).items():
-        if not isinstance(node, dict):
+        if not isinstance(node, dict) or _disabled(node.get("if")):
             continue
         job = Job(doc, str(job_id), node)
         job.steps = [Step(doc, job, i, s) for i, s in enumerate(as_list(node.get("steps"))) if isinstance(s, dict)]
         jobs.append(job)
     return jobs
+
+
+def _disabled(condition: object) -> bool:
+    """`if: false`: a job switched off, which never runs."""
+    if condition is False:
+        return True
+    text = str(condition).strip().lower().replace(" ", "") if isinstance(condition, str) else ""
+    return text in ("false", "${{false}}")
 
 
 def ordered_jobs(jobs: list[Job]) -> list[Job]:

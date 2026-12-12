@@ -1,0 +1,14 @@
+# workflow_run checks out the triggering (possibly fork) commit and runs a local action from it.
+# rules: AA002
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}  # expect: AA002/critical
+      - uses: ./.github/actions/report

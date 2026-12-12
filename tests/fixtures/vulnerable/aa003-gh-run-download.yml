@@ -1,0 +1,14 @@
+# gh run download unpacks into the working directory; nothing obviously executes it: medium.
+# rules: AA003
+on:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+jobs:
+  comment:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: gh run download "$RUN" -n report  # expect: AA003/medium

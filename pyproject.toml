@@ -1,12 +1,12 @@
 [build-system]
-requires = ["hatchling>=1.24"]
+requires = ["hatchling>=1.24", "hatch-fancy-pypi-readme>=24.1"]
 build-backend = "hatchling.build"
 
 [project]
 name = "actaudit"
-version = "0.1.0"
+version = "0.2.0"
 description = "Static security auditor for GitHub Actions workflows, with taint tracking across steps, jobs and reusable workflows."
-readme = "README.md"
+dynamic = ["readme"]  # README.md with links made absolute for PyPI (see the fancy-pypi-readme hook below)
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -18,16 +18,42 @@ classifiers = [
     "Intended Audience :: Information Technology",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Security",
     "Topic :: Software Development :: Quality Assurance",
 ]
 dependencies = ["ruamel.yaml>=0.18"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest>=8", "pytest-cov>=6", "ruff>=0.6"]
 
 [project.scripts]
 actaudit = "actaudit.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/steckh/actaudit"
+Documentation = "https://github.com/steckh/actaudit/blob/main/docs/rules.md"
+Changelog = "https://github.com/steckh/actaudit/blob/main/CHANGELOG.md"
+Issues = "https://github.com/steckh/actaudit/issues"
+
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+
+# Relative links work on GitHub but not on PyPI: point images at the raw files and links at the repository.
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = 'src="(?!https?://)([^"]+)"'
+replacement = 'src="https://raw.githubusercontent.com/steckh/actaudit/main/\1"'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\((?!https?://|#|mailto:)([^)\s]+)\)'
+replacement = '](https://github.com/steckh/actaudit/blob/main/\1)'
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/actaudit"]
@@ -38,6 +64,15 @@ include = ["src", "tests", "lab", "docs", "README.md", "LICENSE"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.coverage.run]
+source = ["actaudit"]
+branch = true
+omit = ["*/actaudit/__main__.py"]
+
+[tool.coverage.report]
+skip_covered = true
+exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError"]
 
 [tool.ruff]
 line-length = 120

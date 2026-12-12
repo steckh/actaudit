@@ -13,11 +13,14 @@ For every step the analyzer works out which values in scope (`env.*`, `steps.*.o
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import Any
 
 from .expressions import expression_taint, find_expressions
+from .guards import link_entry_gates
 from .taint import DIFF_EVENTS, EMPTY, Taint, Trust, catalog_taints, through, union
 from .workflow import (
     Job,
@@ -34,11 +37,15 @@ from .workflow import (
 from .yamlio import Document
 
 TaintMap = dict[str, frozenset[Taint]]  # name (lower-case, may be a glob) -> taints
+# Finds the file a `uses:` value refers to (a local or fetched action or reusable workflow), if any.
+Resolver = Callable[[Document, 'str | None'], 'Path | None']
 
 # Third-party actions whose outputs carry attacker-chosen text: output-name glob and what the text is.
 TAINTED_OUTPUT_ACTIONS: dict[str, tuple[str, str]] = {
-    "tj-actions/changed-files": ("*", "names of files changed by the pull request or push"),
-    "tj-actions/branch-names": ("*", "branch names, which pull request authors choose"),
+    # Only the file lists: `any_changed` is true/false, `*_count` a number, `changed_keys` names from the workflow.
+    "tj-actions/changed-files": ("*files", "names of files changed by the pull request or push"),
+    # Only branch names: `is_default` and `is_tag` are true/false, and tags are pushed by maintainers.
+    "tj-actions/branch-names": ("*branch", "branch names, which pull request authors choose"),
     "dorny/paths-filter": ("*_files", "names of files changed by the pull request"),
 }
 
@@ -72,6 +79,7 @@ class Scope:
     matrix: TaintMap = field(default_factory=dict)
     inputs: TaintMap = field(default_factory=dict)
     dispatch_inputs: TaintMap = field(default_factory=dict)
+    jobs: dict[str, TaintMap] = field(default_factory=dict)  # `jobs.<id>.outputs` in workflow_call outputs
 
     def derive(self, **changes) -> Scope:
         return replace(self, **changes)
@@ -84,8 +92,8 @@ class Scope:
             return catalog_taints(path)
         if root == "env":
             return lookup(self.env, rest[0]) if rest else union(self.env.values())
-        if root in ("steps", "needs"):
-            table = self.steps if root == "steps" else self.needs
+        if root in ("steps", "needs", "jobs"):
+            table = {"steps": self.steps, "needs": self.needs, "jobs": self.jobs}[root]
             if not rest:
                 return union(union(t.values()) for t in table.values())
             outputs = [t for name, t in table.items() if rest[0] in ("*", name)]
@@ -120,6 +128,8 @@ class CallSite:
     inputs: TaintMap
     triggers: frozenset[str] | None
     origin: str  # "path/to/caller.yml:12"
+    job: str | None = None  # the calling job's id
+    step: int | None = None  # the calling step's index, for a composite action used by a step
 
 
 @dataclass(eq=False)
@@ -132,6 +142,20 @@ class Analysis:
     job_scopes: dict[str, Scope] = field(default_factory=dict)
     step_scopes: dict[tuple[str, int], Scope] = field(default_factory=dict)
     calls: list[CallSite] = field(default_factory=list)
+    exports: TaintMap = field(default_factory=dict)  # taint of the document's declared outputs
+    resolver: Resolver = field(default=lambda doc, uses: None, repr=False)
+    # For a `workflow_run` workflow: the triggers of the workflows it listens to, when all of them were scanned.
+    upstream: frozenset[str] | None = None
+    # Its only privileged trigger is `pull_request_target: {types: [labeled]}`, directly or through every caller:
+    # it runs once someone with triage access adds a label, on the commit they looked at.
+    label_gated: bool = False
+    gates: Any = field(default=None, repr=False)  # guards.Gates, built on first use
+
+    @property
+    def upstream_trusted(self) -> bool:
+        """Whether every run that can trigger this `workflow_run` workflow ran trusted code: none of the workflows
+        it listens to runs for fork pull requests. Unknown upstream workflows count as untrusted."""
+        return self.upstream is not None and not (self.upstream & FORK_RUN_EVENTS)
 
     def scope(self, step: Step) -> Scope:
         return self.step_scopes.get(step.key, self.job_scopes.get(step.job.id, self.base))
@@ -249,19 +273,23 @@ def _step_effects(step: Step, scope: Scope) -> tuple[TaintMap, TaintMap]:
             names = _SET_OUTPUT_CMD.findall(line) + _SET_ENV_CMD.findall(line)
             if not names:
                 names = [n for n in _NAME_ASSIGN.findall(line) if n.lower() not in _FILE_VARS]
+            inferred = False
             if not names or "<<" in line:
-                # heredocs and `cat file >> $GITHUB_OUTPUT`: the value comes from elsewhere in the script
+                # heredocs and `cat file >> $GITHUB_OUTPUT`: the value comes from elsewhere in the script, so
+                # anything tainted in the script may end up here; the flow is a guess, flagged as inferred
                 if whole is None:
                     whole = scope.text(run) | scope.shell_vars(run)
                 found |= whole
                 names = names or ["*"]
+                inferred = True
             if not found:
                 continue
             for name in names:
                 if to_outputs:
-                    outputs.setdefault(name.lower(), set()).update(through(found, f"steps.{label}.outputs.{name}"))
+                    hop = f"steps.{label}.outputs.{name}"
+                    outputs.setdefault(name.lower(), set()).update(through(found, hop, inferred))
                 if to_env:
-                    env_writes.setdefault(name.lower(), set()).update(through(found, f"$GITHUB_ENV {name}"))
+                    env_writes.setdefault(name.lower(), set()).update(through(found, f"$GITHUB_ENV {name}", inferred))
     return ({k: frozenset(v) for k, v in outputs.items()}, {k: frozenset(v) for k, v in env_writes.items()})
 
 
@@ -270,7 +298,10 @@ def resolve_local(doc: Document, uses: str | None) -> Path | None:
     if ref is None or ref.kind != "local":
         return None
     try:
-        candidate = (doc.root / ref.subpath).resolve()
+        root = doc.root.resolve()
+        candidate = (root / ref.subpath).resolve()
+        if not candidate.is_relative_to(root):
+            return None  # `uses: ./../../x` must not reach outside the repository
         if candidate.is_dir():
             for name in ("action.yml", "action.yaml"):
                 if (candidate / name).is_file():
@@ -281,20 +312,59 @@ def resolve_local(doc: Document, uses: str | None) -> Path | None:
         return None
 
 
-def _record_call(analysis: Analysis, uses: str | None, with_: dict, scope: Scope, line: int) -> None:
-    target = resolve_local(analysis.doc, uses)
+def _record_call(analysis: Analysis, uses: str | None, with_: dict, scope: Scope, line: int,
+                 job: str | None = None, step: int | None = None) -> CallSite | None:
+    target = analysis.resolver(analysis.doc, uses)
     if target is None:
-        return
+        return None
     inputs = {}
     for key, value in with_.items():
         found = scope.text(as_text(value))
         if found:
             inputs[str(key).lower()] = found
-    analysis.calls.append(CallSite(target, inputs, analysis.triggers, f"{analysis.doc.display}:{line}"))
+    call = CallSite(target, inputs, analysis.triggers, f"{analysis.doc.display}:{line}", job, step)
+    analysis.calls.append(call)
+    return call
+
+
+def _returned(call: CallSite | None, imports: dict[Path, TaintMap], hop: str,
+              triggers: frozenset[str] | None) -> TaintMap:
+    """The callee's outputs as seen by this call site: `hop` is formatted with each output name."""
+    if call is None:
+        return {}
+    table: TaintMap = {}
+    for name, taints in imports.get(call.target, {}).items():
+        back = frozenset(
+            _bind(left, triggers).through(hop.format(name=name))
+            for taint in taints if (left := taint.leave(call.origin)) is not None
+        )
+        if back:
+            table[name] = back
+    return table
+
+
+def _exports(doc: Document, final_scope: Scope | None, jobs: dict[str, TaintMap]) -> TaintMap:
+    """Taint of a composite action's `outputs` or a reusable workflow's `on.workflow_call.outputs`."""
+    if doc.kind == "action":
+        declared = as_map(doc.data.get("outputs"))
+        scope = final_scope
+    else:
+        declared = as_map(as_map(as_map(doc.data.get("on")).get("workflow_call")).get("outputs"))
+        scope = Scope(triggers=None, jobs=jobs)
+    if scope is None:
+        return {}
+    table: TaintMap = {}
+    for name, spec in declared.items():
+        found = scope.text(as_text(as_map(spec).get("value")))
+        if found:
+            table[str(name).lower()] = found
+    return table
 
 
 def analyze_document(doc: Document, seeds: TaintMap | None = None,
-                     caller_triggers: frozenset[str] | None = None, has_callers: bool = False) -> Analysis:
+                     caller_triggers: frozenset[str] | None = None, has_callers: bool = False,
+                     imports: dict[Path, TaintMap] | None = None, resolver: Resolver | None = None) -> Analysis:
+    imports = imports or {}
     jobs = load_jobs(doc)
     if doc.kind == "workflow":
         own = triggers_of(doc.data)
@@ -311,9 +381,11 @@ def analyze_document(doc: Document, seeds: TaintMap | None = None,
     base = Scope(triggers=triggers, inputs=inputs, dispatch_inputs=dispatch)
     if doc.kind == "workflow":
         base = _with_env(base, doc.data.get("env"))
-    analysis = Analysis(doc, jobs, own, triggers, base)
+    analysis = Analysis(doc, jobs, own, triggers, base, resolver=resolver or resolve_local)
 
-    job_outputs: dict[str, TaintMap] = {}
+    job_outputs: dict[str, TaintMap] = {}  # as seen through `needs`
+    jobs_context: dict[str, TaintMap] = {}  # as seen through `jobs` in `on.workflow_call.outputs`
+    final_scope: Scope | None = None
     for job in ordered_jobs(jobs):
         scope = base.derive(needs={n.lower(): job_outputs.get(n.lower(), {}) for n in job.needs})
         scope = scope.derive(matrix=_matrix(job, scope))
@@ -322,8 +394,9 @@ def analyze_document(doc: Document, seeds: TaintMap | None = None,
         analysis.job_scopes[job.id] = scope
 
         if job.uses:
-            _record_call(analysis, job.uses, job.with_, scope, job.position("uses")[0])
-            job_outputs[job.id.lower()] = {}
+            call = _record_call(analysis, job.uses, job.with_, scope, job.position("uses")[0], job.id)
+            job_outputs[job.id.lower()] = _returned(call, imports, f"needs.{job.id}.outputs.{{name}}", triggers)
+            jobs_context[job.id.lower()] = _returned(call, imports, f"jobs.{job.id}.outputs.{{name}}", triggers)
             continue
 
         outputs: dict[str, TaintMap] = {}
@@ -340,21 +413,32 @@ def analyze_document(doc: Document, seeds: TaintMap | None = None,
             analysis.step_scopes[step.key] = step_scope
 
             step_outputs, env_writes = _step_effects(step, step_scope)
+            if step.uses:
+                call = _record_call(analysis, step.uses, step.with_, step_scope, step.position("uses")[0],
+                                    job.id, step.index)
+                label = step.id or f"#{step.index + 1}"
+                for name, found in _returned(call, imports, f"steps.{label}.outputs.{{name}}", triggers).items():
+                    step_outputs = {**step_outputs, name: step_outputs.get(name, EMPTY) | found}
             if step.id:
                 outputs[step.id.lower()] = step_outputs
                 uses_by_id[step.id.lower()] = step.uses or ""
             for name, found in env_writes.items():
                 written_env[name] = written_env.get(name, EMPTY) | found
-            ref = step.uses_ref
-            if ref is not None and ref.kind == "local":
-                _record_call(analysis, step.uses, step.with_, step_scope, step.position("uses")[0])
 
         final = scope.derive(steps=outputs, step_uses=uses_by_id)
+        final_scope = final
+        declared = as_map(job.node.get("outputs"))
         job_outputs[job.id.lower()] = {
             str(name).lower(): through(found, f"needs.{job.id}.outputs.{name}")
-            for name, value in as_map(job.node.get("outputs")).items()
+            for name, value in declared.items()
             if (found := final.text(as_text(value)))
         }
+        jobs_context[job.id.lower()] = {
+            str(name).lower(): through(found, f"jobs.{job.id}.outputs.{name}")
+            for name, value in declared.items()
+            if (found := final.text(as_text(value)))
+        }
+    analysis.exports = _exports(doc, final_scope if doc.kind == "action" else None, jobs_context)
     return analysis
 
 
@@ -366,16 +450,91 @@ def _bind(taint: Taint, triggers: frozenset[str] | None) -> Taint:
     return replace(taint, events=frozenset(events), bound=True)
 
 
-def analyze_all(docs: list[Document], max_rounds: int = 6) -> dict[Path, Analysis]:
-    """Analyze every document, feeding taint from local callers into reusable workflows and composite actions."""
+# Events whose runs execute (or report on) a fork pull request's code, and `workflow_run` chains, which may.
+FORK_RUN_EVENTS = frozenset({
+    "pull_request", "pull_request_review", "pull_request_review_comment", "workflow_run",
+})
+
+
+def _link_upstream(analyses: dict[Path, Analysis]) -> None:
+    """Fill in `Analysis.upstream` for `workflow_run` workflows whose upstream workflows were all scanned."""
+    by_name: dict[str, list[Analysis]] = {}
+    for analysis in analyses.values():
+        if analysis.doc.kind != "workflow":
+            continue
+        name = as_text(analysis.doc.data.get("name"))
+        # A workflow without `name:` is listed by its path, e.g. `.github/workflows/build.yml`.
+        keys = {name.strip()} if name else {analysis.doc.path.as_posix()}
+        keys |= {str(analysis.doc.path.as_posix()).split("/.github/workflows/")[-1]}
+        for key in keys:
+            by_name.setdefault(key, []).append(analysis)
+    for analysis in analyses.values():
+        if "workflow_run" not in analysis.own_triggers:
+            continue
+        listed = as_map(as_map(analysis.doc.data.get("on")).get("workflow_run")).get("workflows")
+        names = [str(n).strip() for n in (listed if isinstance(listed, list) else [listed]) if n is not None]
+        found: set[str] = set()
+        for name in names:
+            matches = by_name.get(name)
+            if not matches or any(m.triggers is None for m in matches):
+                break
+            for match in matches:
+                found |= match.triggers or frozenset()
+        else:
+            if names:
+                analysis.upstream = frozenset(found)
+
+
+_PRIVILEGED = frozenset({"pull_request_target", "workflow_run", "issue_comment"})
+
+
+def _labeled_only(analysis: Analysis) -> bool:
+    if analysis.own_triggers & _PRIVILEGED != {"pull_request_target"}:
+        return False
+    types = as_map(as_map(analysis.doc.data.get("on")).get("pull_request_target")).get("types")
+    names = {str(t).strip().lower() for t in (types if isinstance(types, list) else [types]) if t is not None}
+    return bool(names) and names <= {"labeled"}
+
+
+def _link_label_gates(analyses: dict[Path, Analysis]) -> None:
+    """Fill in `Analysis.label_gated`, following reusable-workflow calls down from label-gated callers."""
+    # Only callers that can bring in a privileged event matter (unknown triggers might).
+    callers: dict[Path, list[Path]] = {}
+    for path, analysis in analyses.items():
+        for call in analysis.calls:
+            if call.target in analyses and (call.triggers is None or call.triggers & _PRIVILEGED):
+                callers.setdefault(call.target, []).append(path)
+    gated = {path: _labeled_only(a) for path, a in analyses.items()}
+    for _ in range(8):  # call depth is bounded
+        changed = False
+        for path, sources in callers.items():
+            own = analyses[path].own_triggers - {"workflow_call"}
+            value = gated[path] or (not (own & _PRIVILEGED) and all(gated[s] for s in sources))
+            if value != gated[path]:
+                gated[path], changed = value, True
+        if not changed:
+            break
+    for path, analysis in analyses.items():
+        analysis.label_gated = gated[path]
+
+
+def analyze_all(docs: list[Document], max_rounds: int = 8, resolver: Resolver | None = None) -> dict[Path, Analysis]:
+    """Analyze every document, feeding taint between callers and callees until nothing changes.
+
+    Taint flows into callees through `with:` inputs (seeds, with the callers' triggers) and back out of them
+    through their declared outputs (exports). Each round re-analyzes every document with what the previous round
+    learned; call depth is bounded, so this reaches a fixed point within a few rounds.
+    """
     by_path = {doc.path: doc for doc in docs}
     seeds: dict[Path, TaintMap] = {}
     caller_triggers: dict[Path, frozenset[str] | None] = {}
+    exports: dict[Path, TaintMap] = {}
     analyses: dict[Path, Analysis] = {}
 
     for _ in range(max_rounds):
         analyses = {
-            path: analyze_document(doc, seeds.get(path), caller_triggers.get(path), path in caller_triggers)
+            path: analyze_document(doc, seeds.get(path), caller_triggers.get(path), path in caller_triggers,
+                                   imports=exports, resolver=resolver)
             for path, doc in by_path.items()
         }
         new_seeds: dict[Path, dict[str, set[Taint]]] = {}
@@ -392,14 +551,19 @@ def analyze_all(docs: list[Document], max_rounds: int = 6) -> dict[Path, Analysi
                 table = new_seeds.setdefault(call.target, {})
                 for name, taints in call.inputs.items():
                     table.setdefault(name, set()).update(
-                        _bind(t, call.triggers).through(f"inputs.{name} (from {call.origin})") for t in taints
+                        _bind(t, call.triggers).through(f"inputs.{name} (from {call.origin})").enter(call.origin)
+                        for t in taints
                     )
         frozen_seeds = {p: {k: frozenset(v) for k, v in t.items()} for p, t in new_seeds.items()}
         new_triggers: dict[Path, frozenset[str] | None] = {
             path: None if path in unknown else frozenset(known.get(path, ()))
             for path in set(known) | unknown
         }
-        if frozen_seeds == seeds and new_triggers == caller_triggers:
+        new_exports = {path: analysis.exports for path, analysis in analyses.items() if analysis.exports}
+        if frozen_seeds == seeds and new_triggers == caller_triggers and new_exports == exports:
             break
-        seeds, caller_triggers = frozen_seeds, new_triggers
+        seeds, caller_triggers, exports = frozen_seeds, new_triggers, new_exports
+    _link_upstream(analyses)
+    _link_label_gates(analyses)
+    link_entry_gates(analyses)
     return analyses

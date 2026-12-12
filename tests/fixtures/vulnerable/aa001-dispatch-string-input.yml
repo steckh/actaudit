@@ -1,0 +1,12 @@
+# workflow_dispatch string inputs come from collaborators with write access: low.
+# rules: AA001
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        type: string
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - run: git tag ${{ inputs.tag }}  # expect: AA001/low

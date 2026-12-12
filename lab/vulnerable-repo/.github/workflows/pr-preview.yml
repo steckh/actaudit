@@ -13,6 +13,10 @@ permissions:
   contents: read
   pull-requests: write
 
+# Opting back into cache writes (github.com makes pull_request_target caches read-only by default)
+# lets the attacker's code also poison the default branch's cache, which publish.yml restores.
+cache-mode: write
+
 jobs:
   preview:
     runs-on: ubuntu-latest

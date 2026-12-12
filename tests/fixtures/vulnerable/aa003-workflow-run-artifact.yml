@@ -1,0 +1,16 @@
+# Downloads the triggering run's artifact into the workspace and runs a build that reads it.
+# rules: AA003
+on:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2  # expect: AA003/high
+        with:
+          name: site
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - run: npm ci && npm run deploy

@@ -1,0 +1,9 @@
+# rules: AA001
+name: Inner
+inputs:
+  value: {}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo ${{ inputs.value }}  # expect: AA001/critical

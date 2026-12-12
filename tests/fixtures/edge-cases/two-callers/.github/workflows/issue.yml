@@ -1,0 +1,7 @@
+# rules: AA001
+on: issues
+jobs:
+  call:
+    uses: ./.github/workflows/say.yml
+    with:
+      text: ${{ github.event.issue.title }}

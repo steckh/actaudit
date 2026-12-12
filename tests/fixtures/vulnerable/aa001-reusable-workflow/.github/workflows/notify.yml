@@ -1,0 +1,13 @@
+# The callee is where the injection happens; its severity comes from the caller's trigger.
+# rules: AA001
+on:
+  workflow_call:
+    inputs:
+      message:
+        type: string
+        required: true
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ inputs.message }}"  # expect: AA001/critical

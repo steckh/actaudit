@@ -1,0 +1,13 @@
+# Comparisons and functions that return booleans, and numeric fields, can't inject text.
+on: issue_comment
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ contains(github.event.comment.body, '/deploy') }}"
+      - run: echo "${{ startsWith(github.event.comment.body, '/') && 'command' || 'chat' }}"
+      - run: echo "${{ github.event.comment.body == 'ok' }}"
+      - run: echo "Issue ${{ github.event.issue.number }} by ${{ github.event.comment.user.id }}"
+      - run: echo "${{ github.event.issue.title && 'has title' }}"

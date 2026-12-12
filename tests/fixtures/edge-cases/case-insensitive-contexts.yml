@@ -1,0 +1,8 @@
+# Context names are case-insensitive.
+# rules: AA001
+on: issues
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ GitHub.Event.Issue.Title }}"  # expect: AA001/critical

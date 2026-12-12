@@ -1,0 +1,16 @@
+# Expressions inside heredocs and folded scalars are still pasted into the script.
+# rules: AA001
+on: issues
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          cat <<'BODY' > issue.md
+          ${{ github.event.issue.body }}
+          BODY
+      - run: >
+          echo
+          "${{ github.event.issue.title }}"
+# expect-line: 10 AA001/critical
+# expect-line: 14 AA001/critical

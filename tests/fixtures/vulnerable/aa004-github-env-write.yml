@@ -1,0 +1,12 @@
+# A newline in the branch name can define BASH_ENV or NODE_OPTIONS for later steps.
+# rules: AA004
+on: pull_request_target
+jobs:
+  env:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          echo "BRANCH=$BRANCH" >> "$GITHUB_ENV"  # expect: AA004/critical
+          echo "$BRANCH/bin" >> "$GITHUB_PATH"  # expect: AA004/critical

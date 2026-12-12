@@ -1,0 +1,8 @@
+# Direct template injection: anyone can open an issue.
+# rules: AA001
+on: issues
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "New issue - ${{ github.event.issue.title }}"  # expect: AA001/critical

@@ -1,6 +1,11 @@
+<p align="center">
+  <img src="docs/assets/banner.svg" width="768" alt="actaudit: a giant pixel-art eye watching over the name. Static security auditor for GitHub Actions.">
+</p>
+
 # actaudit
 
 [![CI](https://github.com/steckh/actaudit/actions/workflows/ci.yml/badge.svg)](https://github.com/steckh/actaudit/actions/workflows/ci.yml)
+[![Security](https://github.com/steckh/actaudit/actions/workflows/security.yml/badge.svg)](https://github.com/steckh/actaudit/actions/workflows/security.yml)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -16,13 +21,15 @@ spread. They are also easy to miss in review.
 
 actaudit reads your workflows the way the runner does. It parses every `${{ }}` expression and tracks where
 attacker-controlled data flows: through `env:`, `$GITHUB_ENV`, step outputs, job outputs and matrices, and
-into local reusable workflows and composite actions. It rates each finding by **who can trigger it**.
+into and back out of reusable workflows and composite actions, local or (optionally) third-party. Each finding
+says **who can trigger it**, how sure actaudit is, the full path from source to sink, what the attacker gains, and
+how to fix it. `actaudit fix` can apply the fix for you.
 
 ```text
 $ actaudit lab/vulnerable-repo/.github/workflows/pr-preview.yml
 
 .github/workflows/pr-preview.yml
-  22:16    CRITICAL AA002 untrusted-checkout
+  22:16    CRITICAL AA002 untrusted-checkout  [data-flow, high confidence]
            This `pull_request_target` workflow checks out the pull request's own code and then runs
            it. Anyone who can open a pull request can execute code with this workflow's secrets and
            write access (a "pwn request").
@@ -30,16 +37,22 @@ $ actaudit lab/vulnerable-repo/.github/workflows/pr-preview.yml
                      ^
            checks out: github.event.pull_request.head.sha
            then runs: step `npm ci && npm run build` (line 28)
+           path: pull request code (github.event.pull_request.head.sha)
+              -> checked out at line 22
+              => step `npm ci && npm run build` (line 28)
+           impact: GITHUB_TOKEN can write: pull-requests
            fix: Build untrusted code in a separate `pull_request` workflow with no secrets, or never
                 run it here.
 
-  34:85    CRITICAL AA001 template-injection
+  34:85    CRITICAL AA001 template-injection  [data-flow, high confidence]
            `${{ github.head_ref }}` is pasted into a shell script before it runs. Anyone with a
            GitHub account can set it via `pull_request_target`, which runs with repository secrets
-           and a GITHUB_TOKEN that can write.
+           and, unless `permissions:` limits it, a GITHUB_TOKEN that can write.
            34 | ...event.pull_request.number }} --body "Preview for ${{ github.head_ref }} is ready"
                                                                     ^
-           source: github.head_ref (pull request branch name)
+           path: github.head_ref (pull request branch name)
+              => shell script in step 'Comment with the preview link' (line 34)
+           impact: GITHUB_TOKEN can write: pull-requests
            fix: Pass the value through `env:` and reference it as "$VAR" in the script instead of
                 using `${{ }}`.
 
@@ -61,6 +74,10 @@ Found 2 issues (2 critical) in 1 of 1 file.
 | [AA009](docs/rules.md#aa009-credential-persistence) | `credential-persistence` | Checkout tokens uploaded inside an artifact ("ArtiPACKED"), taking upload-artifact versions into account |
 | [AA010](docs/rules.md#aa010-hardcoded-secret) | `hardcoded-secret` | GitHub, AWS, Slack, npm and PyPI tokens, private keys and literal passwords in workflow files |
 | [AA011](docs/rules.md#aa011-spoofable-bot-check) | `spoofable-bot-check` | `if: github.actor == 'dependabot[bot]'` gates in privileged workflows, which attackers can satisfy |
+| [AA012](docs/rules.md#aa012-mutable-dependency-chain) | `mutable-dependency-chain` | SHA-pinned actions that themselves use mutable references (with `--resolve-remote`) |
+| [AA013](docs/rules.md#aa013-pin-comment-mismatch) | `pin-comment-mismatch` | `@<sha> # v1.2.3` comments naming a tag that doesn't point at that commit (with `--verify-pins`) |
+| [AA014](docs/rules.md#aa014-cache-poisoning) | `cache-poisoning` | Release and publishing jobs that restore caches other default-branch workflows can poison; raised to high when an entry point exists |
+| [AA015](docs/rules.md#aa015-remote-script-execution) | `remote-script-execution` | `curl ... \| sh`, `bash <(curl ...)` and similar downloads run without verification |
 
 [docs/rules.md](docs/rules.md) documents every rule, with the attack and the fix. You can also run `actaudit explain AA002`.
 
@@ -85,9 +102,13 @@ flowchart LR
 * **Taint propagation.** Untrusted data is followed through `env:` at every level, writes to `$GITHUB_ENV` and
   `$GITHUB_OUTPUT` (including through shell variables), github-script results, job `outputs` and `needs`,
   `strategy.matrix`, and actions known to emit attacker-controlled text, such as changed-file lists.
-* **Cross-file analysis.** Inputs passed to local reusable workflows and composite actions carry their taint, and
-  the caller's triggers, into the callee. That covers both `uses: ./.github/workflows/x.yml` and the newer `$/`
-  self-repository form. The finding lands on the line that is actually vulnerable, with the full path in its details.
+* **Cross-file analysis.** Inputs passed to reusable workflows and composite actions carry their taint, and the
+  caller's triggers, into the callee, and their outputs carry it back, separately for each caller. With
+  `--resolve-remote` this includes third-party actions; findings inside them are reported at your `uses:` line.
+* **Confidence and threat paths.** Each finding is classed as a confirmed data flow, a potential one, a
+  configuration issue or informational, with a confidence and its reason, the hop-by-hop path and the job's
+  privileges. Related findings are correlated: a cache restored by a release job becomes high when another workflow
+  lets outsiders run code on the default branch.
 * **Trigger-aware severity.** The same expression is critical in an `issues` workflow, because anyone can open an
   issue and the job has secrets. It is medium under `pull_request`, because runs from forks get no secrets, and
   low when no trigger fills it in at all. Severity depends on who can reach the code, not only on the pattern.
@@ -105,13 +126,16 @@ actaudit requires Python 3.10 or later. Its only dependency is `ruamel.yaml`.
 ## Usage
 
 ```bash
+actaudit init                              # set up a repository: config file (+ CI workflow with --workflow)
 actaudit                                   # scan the current repository
 actaudit path/to/repo other/workflow.yml   # scan files or directories
 actaudit --repo owner/name                 # fetch a public repo's workflows (read-only) and scan them
 actaudit --repo owner/name@v2.1.0          # ...at a specific ref
 
 actaudit -f sarif -o actaudit.sarif        # SARIF 2.1.0 for GitHub code scanning
+actaudit -f compact                        # one line per finding, path:line:col first
 actaudit -f json                           # machine-readable output
+actaudit -f github                         # annotations on pull request lines, from any CI step
 actaudit --min-severity medium             # hide low and info findings
 actaudit --fail-on critical                # exit 1 only on critical findings (default: high; or `none`)
 actaudit --ignore AA005,excessive-permissions
@@ -119,7 +143,56 @@ actaudit --trust-owner my-org              # check my-org/* pins like first-part
 
 actaudit rules                             # list the rules
 actaudit explain untrusted-checkout        # full documentation for one rule
+actaudit banner                            # the banner above, animated in your terminal
 ```
+
+**Getting started.** `actaudit init` writes `.github/actaudit.yml` with the default settings, commented, and
+suggestions from a first scan (directories of test workflows to exclude, your organization's actions to trust);
+`--workflow` also writes a CI workflow that checks every pull request. After a scan, actaudit suggests what to
+do next: the rule to read about first, `actaudit fix` when it can rewrite the problem for you, and a baseline
+when a repository has many findings to adopt at once. A mistyped command (`actaudit scna`) is caught rather
+than scanned as a path.
+
+**HTML report.** `actaudit report -o report.html` writes a self-contained page: entry points that outsiders can
+trigger, each workflow's permissions, runners and secrets, how dependencies are pinned, every finding with its
+threat path, and an optional score whose deductions are listed rule by rule (`--no-score` to leave it out,
+`--score-weights critical=30,high=10` to change it). `--score` adds the score to text and JSON output too.
+
+**Automatic fixes.** `actaudit fix` shows a diff that moves untrusted `${{ }}` out of `run:` scripts into `env:`;
+`actaudit fix --write` applies it. It only rewrites contexts where that keeps the script's behaviour (double-quoted
+strings, unquoted heredocs, comments, in bash, sh or PowerShell), checks that each file still parses to the same
+workflow plus the intended change, and rescans to confirm the injections are gone and nothing new appeared. Other
+cases are listed with a suggested edit. It never touches permissions.
+
+```diff
+       - name: Log the new issue
+         run: |
+-          echo "New issue: ${{ github.event.issue.title }}"
++          echo "New issue: ${ISSUE_TITLE}"
++        env:
++          ISSUE_TITLE: ${{ github.event.issue.title }}
+```
+
+**Baselines.** Adopting actaudit on a large repository, accept what exists and fail only on what is new:
+
+```bash
+actaudit -f json -o baseline.json --fail-on none   # once, on the main branch
+actaudit --baseline baseline.json                   # in CI: reports and fails only on new findings
+actaudit compare old.json new.json                  # what changed between two reports
+```
+
+Findings are matched by a fingerprint of the rule, file, code and message, not line numbers, so moving code
+doesn't make old findings look new.
+
+**Third-party dependencies** (network access, read-only, off by default):
+
+```bash
+actaudit --resolve-remote   # download the composite actions and reusable workflows you use; follow flows into them
+actaudit --verify-pins      # check that `@<sha> # v1.2.3` comments match the tag (GitHub API)
+```
+
+Downloads are cached (`--cache-dir`, `--no-cache`): files at a commit SHA forever, tags and branches for a day.
+Set `GITHUB_TOKEN` for a higher API rate limit.
 
 Exit codes:
 
@@ -131,6 +204,35 @@ To suppress a finding you have reviewed, add a comment on its line or on the lin
 
 ```yaml
 - run: echo "${{ inputs.tag }}"  # actaudit: ignore[AA001]
+```
+
+**Configuration.** Settings shared by everyone who scans the repository go in `.github/actaudit.yml` (or
+`.actaudit.yml`), which actaudit finds by itself. Options on the command line win; `--no-config` ignores the file and
+`--config FILE` reads another one.
+
+```yaml
+min-severity: low
+fail-on: high                  # or `none`
+exclude: ["tests/fixtures/*"]  # globs, relative to the repository root
+trust-owners: [my-org]
+score-weights: {critical: 30, high: 10}
+ignore:
+  - AA005                      # a rule everywhere, by id or name
+  - rule: untrusted-checkout   # or only in some files, with the reason on record
+    paths: [".github/workflows/benchmark.yml"]
+    reason: runs only after a maintainer approves it
+```
+
+**pre-commit.** To check workflows before they are committed, add this to `.pre-commit-config.yaml`. It scans the
+whole repository whenever a workflow, an action or the config file changes, so flows between reusable workflows
+and their callers are followed.
+
+```yaml
+repos:
+  - repo: https://github.com/steckh/actaudit
+    rev: v0.2.0
+    hooks:
+      - id: actaudit
 ```
 
 `--repo` calls the GitHub API without authentication, which allows 60 requests an hour. Set `GITHUB_TOKEN` for a
@@ -168,16 +270,21 @@ jobs:
           sarif_file: actaudit.sarif
 ```
 
-Findings then appear in the repository's **Security → Code scanning** tab and as annotations on pull requests.
+Findings then appear in the repository's **Security → Code scanning** tab. The action also prints them as
+annotations on the changed lines of pull requests, which works on private repositories without code scanning
+(`annotations: false` turns that off).
 
 | Input | Default | Description |
 |-------|---------|-------------|
 | `path` | `.` | Directory or file to scan |
-| `format` | `sarif` | `sarif`, `json` or `text` |
+| `format` | `sarif` | `sarif`, `json`, `text`, `compact`, `html` or `github` |
 | `output` | `actaudit.sarif` | File to write the report to |
 | `min-severity` | `low` | Hide findings below this severity |
 | `fail-on` | `high` | Fail the step on findings at least this severe, or `none` |
 | `args` | | Extra arguments, such as `--ignore AA005 --trust-owner my-org` |
+| `annotations` | `true` | Also annotate findings on pull request lines |
+
+Settings in `.github/actaudit.yml` apply here too.
 
 ## Try it: the lab
 
@@ -187,21 +294,39 @@ after fixing them.
 
 ```text
 $ actaudit lab/vulnerable-repo
-Found 23 issues (7 critical, 12 high, 4 medium) in 8 of 8 files.
+Found 26 issues (7 critical, 13 high, 5 medium, 1 low) in 9 of 9 files.
 
 $ actaudit lab/fixed-repo
-No issues found in 8 files.
+No issues found in 9 files.
 ```
 
 Diffing the two directories makes a compact guide to securing GitHub Actions. Both are part of the test suite.
 
-## Validation
+## Accuracy
 
-Beyond its unit tests, actaudit was run against the workflows of several large open-source projects: Python,
-Node.js, PyTorch, VS Code, React, Next.js, Home Assistant and Rust, about 380 workflow files in all. This turned up
-real-world patterns that synthetic tests miss: the new `uses: $/...` syntax, `event_name == 'pull_request' && head.sha`
-guards, placeholder values like `github-token: no-authentication`, and organizations pinning their own actions to
-`@main`. Each one became a regression test in [`tests/test_regressions.py`](tests/test_regressions.py).
+actaudit is measured against an annotated corpus of 77 cases in [`tests/fixtures`](tests/fixtures): vulnerable
+workflows, safe look-alikes that must not be flagged, and parser edge cases. Each case states the exact findings
+expected, with severity, and `python -m actaudit.benchmark tests/fixtures` reports precision and recall per rule.
+The current results are in [docs/benchmark.md](docs/benchmark.md); the test suite fails if they drift.
+
+It has also been run against the workflows of more than 300 large open-source projects (7,500+ files: Kubernetes
+tools, Terraform, Grafana, Django, Rust, Go, Node.js and Python ecosystems, and others) without a crash or parse
+error. Patterns found there that synthetic tests miss became regression tests
+([`tests/test_real_world.py`](tests/test_real_world.py)), among them: same-repository guards written with a literal
+`owner/repo`, JSON passed as JavaScript code (`const x = ${{ toJSON(...) }};`), JSON in a quoted heredoc,
+`git fetch` of a pull request without a checkout, PR code checked out into a subdirectory that nothing runs,
+maintainer permission checks, label-gated triggers followed through reusable workflows, `workflow_run`
+workflows whose upstream workflow never runs for forks, guard steps and authorization jobs, merged-only runs,
+branch-name checkouts that can't reach a fork, and GitHub's read-only cache for untrusted events. See [real-world validation](docs/research/real-world-validation.md).
+
+## Documentation
+
+* [Rules](docs/rules.md): every rule, with the attack and the fix
+* [Architecture](docs/architecture.md) and [detection methodology](docs/detection-methodology.md)
+* [Threat model](docs/threat-model.md): attacks on workflows, and how actaudit protects itself from hostile input
+* [Limitations](docs/limitations.md)
+* Research: [the GitHub Actions attack surface](docs/research/attack-surface.md),
+  [supply-chain risks](docs/research/supply-chain.md), [real-world validation](docs/research/real-world-validation.md)
 
 ## Project layout
 
@@ -212,37 +337,57 @@ src/actaudit/
   analysis.py      per-step scopes and taint propagation, cross-file fixed point
   workflow.py      typed views over workflows, jobs, steps and `uses:` references
   yamlio.py        YAML loading with line and column tracking
-  rules/           one module per rule (AA001-AA011)
-  scanner.py       discovery, rule execution, suppressions
-  reporting.py     text, JSON, SARIF and Markdown output
-  remote.py        read-only fetch of a public repository's workflows
+  credentials.py   finding hardcoded credentials, and masking them in everything actaudit prints
+  guards.py        who can reach a job: `if:` conditions, needs chains, guard steps, callers
+  jscontext.py     where a ${{ }} sits in JavaScript (code, string, template literal, comment)
+  impact.py        what code execution in a job is worth: token permissions, secrets, OIDC
+  init.py          `actaudit init`: starter config and CI workflow
+  rules/           one module per rule (AA001-AA015)
+  scanner.py       discovery, rule execution, suppressions, correlation, baselines
+  reporting.py     text, JSON, SARIF, GitHub annotation and Markdown output
+  html_report.py   the HTML report; posture.py and score.py feed it
+  fix.py           shell-aware rewriting of template injections, with verification
+  baseline.py      fingerprint-based comparison of reports
+  resolve.py       optional resolution of third-party actions and reusable workflows
+  remote.py        read-only GitHub downloads
+  benchmark.py     precision and recall against the fixture corpus
   cli.py           command-line interface
+  config.py        the per-repository config file (.github/actaudit.yml)
+  banner.py        the eye: terminal pixel art, ASCII fallback and the README's SVG
 lab/               deliberately vulnerable and fixed demo repositories
-tests/             unit, end-to-end and regression tests
+tests/             unit, end-to-end and regression tests; tests/fixtures is the annotated corpus
+docs/              rules, architecture, threat model, methodology, limitations, research
 ```
 
 ## Limitations
 
 actaudit is a static analyzer, so it reasons about what a workflow *could* do:
 
-* It doesn't fetch third-party actions. Apart from a built-in list of known actions, it can't track taint through
-  remote composite actions or see what a remote action does with its inputs.
+* It can't see repository settings (default token permissions, fork approval, environment reviewers); findings that
+  depend on them have lower confidence and say why.
+* Without `--resolve-remote`, third-party actions are opaque apart from a built-in list; even with it, JavaScript
+  and Docker actions are black boxes.
 * It matches shell scripts with heuristics, not a full shell parser, so it can miss unusual `$GITHUB_OUTPUT` writes.
-* Gates such as labels, `author_association` checks and protected environments lower a finding's severity instead
-  of suppressing it, because whether they are safe depends on settings the file can't show.
+
+[docs/limitations.md](docs/limitations.md) has the full list.
 
 ## Roadmap
 
-- [ ] Resolve and analyze remote composite actions and reusable workflows, with caching
-- [ ] `--fix` for template injection (rewrite `${{ }}` in scripts to `env:` variables)
-- [ ] Cache-poisoning detection (`actions/cache` in privileged workflows)
-- [ ] A config file for per-repository trusted owners and ignores
+- [x] Resolve and analyze remote composite actions and reusable workflows, with caching
+- [x] `actaudit fix` for template injection
+- [x] Cache-poisoning detection, correlated with entry points
+- [x] HTML report, baselines, score
+- [x] A config file for per-repository trusted owners, ignores and score weights
+- [x] GitHub annotations and a pre-commit hook
+- [ ] Publish to PyPI
+- [ ] Fixes for more rules (permissions blocks, pinning) as reviewable suggestions
 
 ## Responsible use
 
-actaudit only reads workflow files. `--repo` downloads public files through GitHub's API and sends nothing else.
-If it finds a vulnerability in someone else's project, report it privately through that project's security
-policy instead of opening a public issue.
+actaudit only reads workflow files. `--repo`, `--resolve-remote` and `--verify-pins` download public files through
+GitHub's API and send nothing else. If it finds a vulnerability in someone else's project, report it privately
+through that project's security policy instead of opening a public issue. To report a vulnerability in actaudit
+itself, see [SECURITY.md](SECURITY.md); to contribute, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

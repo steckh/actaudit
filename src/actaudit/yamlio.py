@@ -27,11 +27,26 @@ class Document:
     lines: list[str] = field(repr=False)
     root: Path = field(default_factory=Path)  # repository root, used to resolve `uses: ./...`
     repository: str | None = None  # "owner/repo" when known, from the git remote or --repo
+    remote: bool = False  # fetched from a third-party repository by --resolve-remote; analyzed, not reported
+
+    _credentials: frozenset[str] | None = field(default=None, init=False, repr=False)
 
     def line(self, number: int) -> str:
         if 1 <= number <= len(self.lines):
             return self.lines[number - 1]
         return ""
+
+    def quote(self, number: int) -> str:
+        """A source line for showing in output: like `line`, but with hardcoded credentials masked."""
+        return self.mask(self.line(number))
+
+    def mask(self, text: str) -> str:
+        """`text` (taken from this file) with the file's hardcoded credentials masked, for output."""
+        from .credentials import find_credentials, mask  # credentials builds on this module
+
+        if self._credentials is None:
+            self._credentials = frozenset(s for c in find_credentials(self.data) for s in c.hidden)
+        return mask(text, self._credentials)
 
 
 def _parser() -> YAML:
