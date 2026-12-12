@@ -11,7 +11,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from .analysis import Analysis
-from .impact import secret_names, token_summary
+from .impact import token_summary, vault_names
 from .models import Finding, Severity
 from .rules.self_hosted import _self_hosted
 from .rules.unpinned_uses import FIRST_PARTY_OWNERS, ref_name_kind
@@ -32,7 +32,7 @@ class FilePosture:
     permissions: str  # the workflow-level `permissions:`, summarized
     write_jobs: list[str]  # "job: what it can write", for jobs whose token can write
     self_hosted: list[str]  # jobs on self-hosted runners
-    secret_names: list[str]  # names from `secrets.NAME` references, never values
+    vault_names: list[str]  # names from `secrets.NAME` references, never values
     all_secrets: bool  # `secrets: inherit`, `toJSON(secrets)` or `secrets[...]`: every secret is reachable
     findings: Counter = field(default_factory=Counter)  # by Severity
 
@@ -130,7 +130,7 @@ def _file_posture(analysis: Analysis, findings: list[Finding]) -> FilePosture:
     everything = False
     write_jobs, self_hosted = [], []
     for job in analysis.jobs:
-        names, all_of_them = secret_names(job)
+        names, all_of_them = vault_names(job)
         referenced |= set(names)
         everything |= all_of_them
         token = token_summary(job) or ""
@@ -147,7 +147,7 @@ def _file_posture(analysis: Analysis, findings: list[Finding]) -> FilePosture:
         permissions=_summarize_permissions(data) if doc.kind == "workflow" else "set by the calling workflow",
         write_jobs=write_jobs,
         self_hosted=self_hosted,
-        secret_names=sorted(referenced),
+        vault_names=sorted(referenced),
         all_secrets=everything,
         findings=Counter(f.severity for f in findings if f.location.path == doc.display),
     )

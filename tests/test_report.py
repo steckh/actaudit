@@ -101,7 +101,7 @@ def test_posture_overview(repo):
     assert wf.permissions == "read-only"
     assert wf.write_jobs == ["build: pull-requests"]
     assert wf.self_hosted == ["build"]
-    assert wf.secret_names == ["DEPLOY_KEY"]
+    assert wf.vault_names == ["DEPLOY_KEY"]
     assert sum(wf.findings.values()) == len(result.findings)
     assert dict(posture.pinning()) == {"commit SHA": 1, "version tag": 1, "branch or other ref": 1, "local": 1,
                                        "image tag": 1, "image digest": 1}
